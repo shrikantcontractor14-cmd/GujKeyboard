@@ -23,10 +23,14 @@ import android.widget.TextView
 
 class KeyboardService : InputMethodService() {
 
-    private enum class Page { GU_MAIN, GU_MORE, EN }
+    private enum class Page { GU_MAIN, GU_MORE, EN, SYM }
+    private enum class Shift { OFF, ONCE, LOCK }
 
     private var page = Page.GU_MAIN
-    private var shift = false
+    private var shiftState = Shift.OFF      // OFF = small letters, ONCE = next letter capital, LOCK = CAPS LOCK
+    private var lastShiftTap = 0L
+    private var symReturn = Page.EN         // which page to return to from symbols
+    private val shift: Boolean get() = shiftState != Shift.OFF
 
     private lateinit var root: LinearLayout
     private lateinit var keysArea: LinearLayout
@@ -56,6 +60,13 @@ class KeyboardService : InputMethodService() {
         listOf("ઋ", "ઃ", "ઁ", "ક્ષ", "જ્ઞ", "ઙ", "ઞ", "ૃ"),
         listOf("૧", "૨", "૩", "૪", "૫", "૬", "૭", "૮", "૯", "૦"),
         listOf(".", ",", "?", "!", "'", "-", ":", ";", "(", ")")
+    )
+
+    private val symRows = listOf(
+        listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"),
+        listOf("@", "#", "₹", "%", "&", "*", "-", "+", "(", ")"),
+        listOf("=", "/", ":", ";", "!", "?", "\"", "'", "_", "~"),
+        listOf("\$", "€", "£", "^", "<", ">", "[", "]", "{", "}")
     )
 
     private val enRows = listOf(
@@ -176,9 +187,24 @@ class KeyboardService : InputMethodService() {
         return root
     }
 
+    private fun isEnglish() = page == Page.EN || (page == Page.SYM && symReturn == Page.EN)
+
     private fun toggleLanguage() {
-        page = if (page == Page.EN) Page.GU_MAIN else Page.EN
-        shift = false
+        page = if (isEnglish()) Page.GU_MAIN else Page.EN
+        shiftState = Shift.OFF
+        render()
+    }
+
+    // Tap = next letter capital, quick double-tap = CAPS LOCK, tap again = back to small
+    private fun onShiftTapped() {
+        val now = System.currentTimeMillis()
+        shiftState = when {
+            shiftState == Shift.LOCK -> Shift.OFF
+            shiftState == Shift.ONCE && now - lastShiftTap < 400 -> Shift.LOCK
+            shiftState == Shift.ONCE -> Shift.OFF
+            else -> Shift.ONCE
+        }
+        lastShiftTap = now
         render()
     }
 
@@ -189,8 +215,8 @@ class KeyboardService : InputMethodService() {
             val shown = if (shiftable && shift) ch.uppercase() else ch
             row.addView(makeKey(shown) {
                 commit(shown)
-                if (shift && page == Page.EN) {
-                    shift = false
+                if (shiftState == Shift.ONCE && page == Page.EN) {
+                    shiftState = Shift.OFF
                     render()
                 }
             })
@@ -232,18 +258,20 @@ class KeyboardService : InputMethodService() {
 
     private fun render() {
         keysArea.removeAllViews()
-        langPill.text = if (page == Page.EN) "English" else "ગુજરાતી"
+        langPill.text = if (isEnglish()) "English" else "ગુજરાતી"
 
         when (page) {
             Page.GU_MAIN -> guMain.forEach { addRow(it) }
             Page.GU_MORE -> guMore.forEach { addRow(it) }
+            Page.SYM -> symRows.forEach { addRow(it) }
             Page.EN -> {
                 addRow(enRows[0])
                 addRow(enRows[1], shiftable = true)
                 addRow(enRows[2], shiftable = true)
-                val shiftKey = fnKey(if (shift) "⬆" else "⇧", 1.5f) {
-                    shift = !shift
-                    render()
+                val shiftKey = when (shiftState) {
+                    Shift.OFF -> makeKey("⇧", 1.5f, Color.parseColor("#CBD5E1"), textSp = 18f) { onShiftTapped() }
+                    Shift.ONCE -> makeKey("⇧", 1.5f, Color.WHITE, Color.parseColor("#1D4ED8"), 18f) { onShiftTapped() }
+                    Shift.LOCK -> makeKey("⇪", 1.5f, Color.parseColor("#1D4ED8"), Color.WHITE, 18f) { onShiftTapped() }
                 }
                 addRow(enRows[3], shiftable = true, leading = shiftKey, trailing = deleteKey(1.5f))
             }
@@ -254,14 +282,24 @@ class KeyboardService : InputMethodService() {
 
         when (page) {
             Page.GU_MAIN -> bottom.addView(fnKey("અ ૧ ?", 1.5f) { page = Page.GU_MORE; render() })
-            Page.GU_MORE -> bottom.addView(fnKey("ક ખ", 1.5f) { page = Page.GU_MAIN; render() })
-            Page.EN -> bottom.addView(fnKey(",", 1f) { commit(",") })
+            Page.GU_MORE -> {
+                bottom.addView(fnKey("ક ખ", 1.3f) { page = Page.GU_MAIN; render() })
+                bottom.addView(fnKey("@#₹", 1.3f) { symReturn = Page.GU_MORE; page = Page.SYM; render() })
+            }
+            Page.EN -> {
+                bottom.addView(fnKey("?123", 1.5f) { symReturn = Page.EN; page = Page.SYM; render() })
+                bottom.addView(fnKey(",", 1f) { commit(",") })
+            }
+            Page.SYM -> {
+                bottom.addView(fnKey(if (symReturn == Page.EN) "ABC" else "અ ૧", 1.5f) { page = symReturn; render() })
+                bottom.addView(fnKey(",", 1f) { commit(",") })
+            }
         }
 
         bottom.addView(fnKey("🌐", 1f) { toggleLanguage() })
-        bottom.addView(makeKey(if (page == Page.EN) "Space" else "સ્પેસ", 4f, textSp = 14f) { commit(" ") })
+        bottom.addView(makeKey(if (isEnglish()) "Space" else "સ્પેસ", 3.5f, textSp = 14f) { commit(" ") })
 
-        if (page == Page.EN) bottom.addView(fnKey(".", 1f) { commit(".") })
+        if (page == Page.EN || page == Page.SYM) bottom.addView(fnKey(".", 1f) { commit(".") })
         if (page != Page.EN) bottom.addView(deleteKey(1.3f))
 
         bottom.addView(
@@ -323,7 +361,7 @@ class KeyboardService : InputMethodService() {
         r.setRecognitionListener(listener)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (page == Page.EN) "en-IN" else "gu-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (isEnglish()) "en-IN" else "gu-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             // Ask the recogniser to wait longer during pauses (some phones ignore these)
