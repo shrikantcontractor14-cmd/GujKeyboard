@@ -35,7 +35,10 @@ class KeyboardService : InputMethodService() {
     private lateinit var statusText: TextView
 
     private var recognizer: SpeechRecognizer? = null
-    private var listening = false
+    private var listening = false      // recogniser is actively listening right now
+    private var continuous = false     // user wants continuous dictation (until they tap stop)
+    private var silentCycles = 0       // consecutive rounds with no speech
+    private val restartTask = Runnable { if (continuous) startListening() }
 
     private val handler = Handler(Looper.getMainLooper())
     private var repeatTask: Runnable? = null
@@ -268,10 +271,10 @@ class KeyboardService : InputMethodService() {
     }
 
 
-    // ---------- Voice (Stage 2) ----------
-    private fun setListening(on: Boolean) {
-        listening = on
+    // ---------- Voice (continuous dictation + personal dictionary) ----------
+    private fun updateMicUi() {
         if (!::micBtn.isInitialized) return
+        val on = continuous
         micBtn.text = if (on) "⏹" else "🎤"
         micBtn.setTextColor(if (on) Color.WHITE else Color.BLACK)
         micBtn.background = bg(Color.parseColor(if (on) "#EF4444" else "#FEE2E2"))
@@ -282,9 +285,8 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun onMicTapped() {
-        if (listening) {
-            recognizer?.stopListening()
-            setStatus("પ્રોસેસ થાય છે…")
+        if (continuous) {
+            stopDictation()
             return
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -298,7 +300,22 @@ class KeyboardService : InputMethodService() {
             setStatus("આ ફોનમાં સ્પીચ રેકગ્નિશન ઉપલબ્ધ નથી")
             return
         }
+        continuous = true
+        silentCycles = 0
+        updateMicUi()
         startListening()
+    }
+
+    private fun stopDictation() {
+        continuous = false
+        handler.removeCallbacks(restartTask)
+        updateMicUi()
+        if (listening) {
+            setStatus("પ્રોસેસ થાય છે…")
+            recognizer?.stopListening()
+        } else {
+            setStatus("")
+        }
     }
 
     private fun startListening() {
@@ -309,6 +326,15 @@ class KeyboardService : InputMethodService() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (page == Page.EN) "en-IN" else "gu-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            // Ask the recogniser to wait longer during pauses (some phones ignore these)
+            putExtra("android.speech.extras.SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS", 4000L)
+            putExtra("android.speech.extras.SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS", 4000L)
+            putExtra("android.speech.extras.SPEECH_INPUT_MINIMUM_LENGTH_MILLIS", 8000L)
+            // Hint words from the personal dictionary (Android 13+, may be ignored)
+            val hints = UserDict.biasWords(this@KeyboardService)
+            if (hints.isNotEmpty()) {
+                putStringArrayListExtra("android.speech.extra.BIASING_STRINGS", hints)
+            }
         }
         setStatus("તૈયાર થાય છે…")
         r.startListening(intent)
@@ -324,9 +350,25 @@ class KeyboardService : InputMethodService() {
         else -> "એરર ($code)"
     }
 
+    // Called after every round: either restart (continuous) or finish.
+    private fun afterRound() {
+        if (continuous) {
+            if (silentCycles >= 3) {
+                continuous = false
+                updateMicUi()
+                setStatus("કંઈ સંભળાયું નહીં, માઇક બંધ કર્યું")
+            } else {
+                setStatus("સાંભળી રહ્યો છું…")
+                handler.postDelayed(restartTask, 250)
+            }
+        } else {
+            updateMicUi()
+        }
+    }
+
     private val listener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
-            setListening(true)
+            listening = true
             setStatus("બોલો…")
         }
 
@@ -336,34 +378,43 @@ class KeyboardService : InputMethodService() {
 
         override fun onBufferReceived(buffer: ByteArray?) {}
 
-        override fun onEndOfSpeech() {
-            setStatus("પ્રોસેસ થાય છે…")
-        }
+        override fun onEndOfSpeech() {}
 
         override fun onError(error: Int) {
-            setListening(false)
-            if (error == SpeechRecognizer.ERROR_CLIENT) {
-                setStatus("")
-            } else {
-                setStatus(errorText(error))
-            }
+            listening = false
             recognizer?.destroy()
             recognizer = null
+            val quiet = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            if (continuous && quiet) {
+                silentCycles++
+                afterRound()
+            } else if (error == SpeechRecognizer.ERROR_CLIENT) {
+                continuous = false
+                updateMicUi()
+                setStatus("")
+            } else {
+                continuous = false
+                updateMicUi()
+                setStatus(errorText(error))
+            }
         }
 
         override fun onResults(results: Bundle?) {
+            listening = false
             val text = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
                 ?.trim()
                 .orEmpty()
-            setListening(false)
             if (text.isNotEmpty()) {
-                commit("$text ")
+                commit(UserDict.apply(this@KeyboardService, text) + " ")
+                silentCycles = 0
                 setStatus("")
             } else {
-                setStatus("સમજાયું નહીં, ફરી બોલો")
+                silentCycles++
             }
+            afterRound()
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -377,6 +428,8 @@ class KeyboardService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        continuous = false
+        handler.removeCallbacks(restartTask)
         recognizer?.destroy()
         recognizer = null
         super.onDestroy()
@@ -384,8 +437,11 @@ class KeyboardService : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        continuous = false
+        handler.removeCallbacks(restartTask)
         recognizer?.cancel()
-        setListening(false)
+        listening = false
+        updateMicUi()
         setStatus("")
         repeatTask?.let { handler.removeCallbacks(it) }
         repeatTask = null
