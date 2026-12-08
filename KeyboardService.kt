@@ -1,10 +1,18 @@
 package com.example.gujkeyboard
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -12,7 +20,6 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 
 class KeyboardService : InputMethodService() {
 
@@ -24,6 +31,11 @@ class KeyboardService : InputMethodService() {
     private lateinit var root: LinearLayout
     private lateinit var keysArea: LinearLayout
     private lateinit var langPill: TextView
+    private lateinit var micBtn: TextView
+    private lateinit var statusText: TextView
+
+    private var recognizer: SpeechRecognizer? = null
+    private var listening = false
 
     private val handler = Handler(Looper.getMainLooper())
     private var repeatTask: Runnable? = null
@@ -129,28 +141,28 @@ class KeyboardService : InputMethodService() {
             setOnClickListener { toggleLanguage() }
         }
 
-        val spacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        statusText = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#475569"))
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.START
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), 0, dp(10), 0)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val mic = TextView(this).apply {
+        micBtn = TextView(this).apply {
             text = "🎤"
             textSize = 20f
             gravity = Gravity.CENTER
             background = bg(Color.parseColor("#FEE2E2"))
             layoutParams = LinearLayout.LayoutParams(dp(52), dp(38))
-            setOnClickListener {
-                Toast.makeText(
-                    this@KeyboardService,
-                    "માઇક સ્ટેજ 2 માં ચાલુ થશે",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
+            setOnClickListener { onMicTapped() }
         }
 
         strip.addView(langPill)
-        strip.addView(spacer)
-        strip.addView(mic)
+        strip.addView(statusText)
+        strip.addView(micBtn)
 
         keysArea = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
@@ -255,8 +267,126 @@ class KeyboardService : InputMethodService() {
         keysArea.addView(bottom)
     }
 
+
+    // ---------- Voice (Stage 2) ----------
+    private fun setListening(on: Boolean) {
+        listening = on
+        if (!::micBtn.isInitialized) return
+        micBtn.text = if (on) "⏹" else "🎤"
+        micBtn.setTextColor(if (on) Color.WHITE else Color.BLACK)
+        micBtn.background = bg(Color.parseColor(if (on) "#EF4444" else "#FEE2E2"))
+    }
+
+    private fun setStatus(msg: String) {
+        if (::statusText.isInitialized) statusText.text = msg
+    }
+
+    private fun onMicTapped() {
+        if (listening) {
+            recognizer?.stopListening()
+            setStatus("પ્રોસેસ થાય છે…")
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            setStatus("માઇકની પરવાનગી આપો, પછી ફરી મિક દબાવો")
+            val i = Intent(this, PermissionActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setStatus("આ ફોનમાં સ્પીચ રેકગ્નિશન ઉપલબ્ધ નથી")
+            return
+        }
+        startListening()
+    }
+
+    private fun startListening() {
+        val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
+        r.setRecognitionListener(listener)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (page == Page.EN) "en-IN" else "gu-IN")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        setStatus("તૈયાર થાય છે…")
+        r.startListening(intent)
+    }
+
+    private fun errorText(code: Int): String = when (code) {
+        SpeechRecognizer.ERROR_NO_MATCH -> "સમજાયું નહીં, ફરી બોલો"
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "કંઈ સંભળાયું નહીં"
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "ઇન્ટરનેટ ચકાસો"
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "માઇકની પરવાનગી જોઈએ"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "થોડી વાર પછી ફરી પ્રયત્ન કરો"
+        12, 13 -> "આ ભાષા ઉપલબ્ધ નથી (Google એપમાં ભાષા ડાઉનલોડ કરો)"
+        else -> "એરર ($code)"
+    }
+
+    private val listener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {
+            setListening(true)
+            setStatus("બોલો…")
+        }
+
+        override fun onBeginningOfSpeech() {}
+
+        override fun onRmsChanged(rmsdB: Float) {}
+
+        override fun onBufferReceived(buffer: ByteArray?) {}
+
+        override fun onEndOfSpeech() {
+            setStatus("પ્રોસેસ થાય છે…")
+        }
+
+        override fun onError(error: Int) {
+            setListening(false)
+            if (error == SpeechRecognizer.ERROR_CLIENT) {
+                setStatus("")
+            } else {
+                setStatus(errorText(error))
+            }
+            recognizer?.destroy()
+            recognizer = null
+        }
+
+        override fun onResults(results: Bundle?) {
+            val text = results
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            setListening(false)
+            if (text.isNotEmpty()) {
+                commit("$text ")
+                setStatus("")
+            } else {
+                setStatus("સમજાયું નહીં, ફરી બોલો")
+            }
+        }
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            val partial = partialResults
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+            if (!partial.isNullOrEmpty()) setStatus(partial)
+        }
+
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+    }
+
+    override fun onDestroy() {
+        recognizer?.destroy()
+        recognizer = null
+        super.onDestroy()
+    }
+
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        recognizer?.cancel()
+        setListening(false)
+        setStatus("")
         repeatTask?.let { handler.removeCallbacks(it) }
         repeatTask = null
     }
