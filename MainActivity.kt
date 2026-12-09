@@ -123,6 +123,16 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, on -> AppPrefs.setClipPopup(this@MainActivity, on) }
         })
 
+        // ---- Keyboard height ----
+        layout.addView(heading("કીબોર્ડની ઊંચાઈ"))
+        layout.addView(note("કીબોર્ડ ફરી ખોલો ત્યારે નવી ઊંચાઈ લાગુ પડશે."))
+        layout.addView(
+            spinner(
+                listOf("નાની (SwiftKey જેવી)", "મધ્યમ", "મોટી"),
+                AppPrefs.keyHeight(this)
+            ) { AppPrefs.setKeyHeight(this@MainActivity, it) }
+        )
+
         // ---- Key vibration ----
         layout.addView(heading("કી દબાવતાં વાઇબ્રેશન"))
         val vibSpinner = Spinner(this).apply {
@@ -379,6 +389,12 @@ object AppPrefs {
         sp(ctx).edit().putInt("kb_mode", v).apply()
     }
     fun isRoman(ctx: Context) = kbMode(ctx) == 1
+
+    // Key height: 0 = small (default, SwiftKey-like), 1 = medium, 2 = large
+    fun keyHeight(ctx: Context): Int = sp(ctx).getInt("key_height", 0)
+    fun setKeyHeight(ctx: Context, v: Int) {
+        sp(ctx).edit().putInt("key_height", v).apply()
+    }
 
     // Pop-up with a Paste button after you copy something
     fun clipPopup(ctx: Context) = sp(ctx).getBoolean("clip_popup", true)

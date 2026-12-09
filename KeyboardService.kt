@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
@@ -34,6 +35,8 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import java.net.URLEncoder
 import java.io.File
 
 class KeyboardService : InputMethodService() {
@@ -62,6 +65,17 @@ class KeyboardService : InputMethodService() {
     private val unmuteTask = Runnable { unmuteBeepNow() }
     private val refreshTask = Runnable { refreshSuggestions() }
     private lateinit var statusText: TextView
+
+    // Top bars: toolbar (opens with the arrow) and Google search bar
+    private lateinit var strip: LinearLayout
+    private lateinit var searchRow: LinearLayout
+    private lateinit var searchQuery: TextView
+    private lateinit var arrowBtn: TextView
+    private lateinit var searchMic: TextView
+    private var toolbarOpen = false
+    private var searchMode = false
+    private val searchBuf = StringBuilder()
+    private var builtKeyH = 0
 
     // EN.GU mode: English letters typed so far for the current word (shown as Gujarati while typing)
     private val guBuf = StringBuilder()
@@ -126,6 +140,14 @@ class KeyboardService : InputMethodService() {
         setColor(color)
     }
 
+    private fun keyH(): Int = dp(
+        when (AppPrefs.keyHeight(this)) {
+            1 -> 42
+            2 -> 46
+            else -> 38
+        }
+    )
+
     private fun makeKey(
         label: String,
         weight: Float = 1f,
@@ -140,8 +162,8 @@ class KeyboardService : InputMethodService() {
             gravity = Gravity.CENTER
             setTextColor(fgColor)
             background = bg(bgColor)
-            layoutParams = LinearLayout.LayoutParams(0, dp(46), weight).apply {
-                setMargins(dp(2), dp(3), dp(2), dp(3))
+            layoutParams = LinearLayout.LayoutParams(0, keyH(), weight).apply {
+                setMargins(dp(2), dp(2), dp(2), dp(2))
             }
             isClickable = true
             setOnTouchListener { v, e ->
@@ -160,6 +182,12 @@ class KeyboardService : InputMethodService() {
 
     private fun commit(text: String) {
         finishGuComposing()
+        if (searchMode) {
+            searchBuf.append(text)
+            updateSearchUi()
+            scheduleRefresh()
+            return
+        }
         hideResultBar()
         hideClipBar()
         val ic = currentInputConnection ?: return
@@ -176,6 +204,16 @@ class KeyboardService : InputMethodService() {
             updateGuComposing()
             return
         }
+        if (searchMode) {
+            val n = searchBuf.length
+            if (n > 0) {
+                val cut = if (n >= 2 && Character.isLowSurrogate(searchBuf[n - 1]) && Character.isHighSurrogate(searchBuf[n - 2])) 2 else 1
+                searchBuf.setLength(n - cut)
+            }
+            updateSearchUi()
+            scheduleRefresh()
+            return
+        }
         hideResultBar()
         hideClipBar()
         sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
@@ -184,6 +222,10 @@ class KeyboardService : InputMethodService() {
 
     private fun pressEnter() {
         finishGuComposing()
+        if (searchMode) {
+            runSearch()
+            return
+        }
         val info = currentInputEditorInfo
         val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
         val noEnterAction = (info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
@@ -205,13 +247,14 @@ class KeyboardService : InputMethodService() {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#DFE5EC"))
-            setPadding(dp(4), dp(4), dp(4), dp(8))
+            setPadding(dp(3), dp(2), dp(3), dp(6))
         }
 
-        // Top strip: language pill + mic placeholder
-        val strip = LinearLayout(this).apply {
+        // Toolbar (hidden until the arrow is tapped): language pill + mic placeholder
+        strip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
             setPadding(dp(4), dp(2), dp(4), dp(2))
         }
 
@@ -234,7 +277,7 @@ class KeyboardService : InputMethodService() {
         }
 
         micBtn = MicButton(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
             setOnClickListener { onMicTapped() }
         }
 
@@ -254,10 +297,67 @@ class KeyboardService : InputMethodService() {
         }
         updateMicLangChip()
 
+        val searchBtn = TextView(this).apply {
+            text = "🔍"
+            textSize = 16f
+            gravity = Gravity.CENTER
+            background = ovalBg(Color.parseColor("#E2E8F0"))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { setMargins(0, 0, dp(8), 0) }
+            setOnClickListener { buzz(); openSearch() }
+        }
+
         strip.addView(langPill)
         strip.addView(statusText)
+        strip.addView(searchBtn)
         strip.addView(micLangChip)
         strip.addView(micBtn)
+
+        // Google search bar (replaces the toolbar while searching)
+        searchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+        }
+        val backBtn = TextView(this).apply {
+            text = "‹"
+            textSize = 28f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#334155"))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setOnClickListener { buzz(); closeSearch() }
+        }
+        searchQuery = TextView(this).apply {
+            textSize = 16f
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.START
+            gravity = Gravity.CENTER_VERTICAL
+            background = bg(Color.WHITE, 20)
+            setPadding(dp(14), 0, dp(14), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { setMargins(dp(4), 0, dp(8), 0) }
+        }
+        val goBtn = TextView(this).apply {
+            text = "→"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = ovalBg(Color.parseColor("#2563EB"))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setOnClickListener { buzz(); runSearch() }
+        }
+        searchMic = TextView(this).apply {
+            text = "🎤"
+            textSize = 16f
+            gravity = Gravity.CENTER
+            background = ovalBg(Color.parseColor("#E2E8F0"))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { setMargins(0, 0, dp(8), 0) }
+            setOnClickListener { onMicTapped() }
+        }
+        searchRow.addView(backBtn)
+        searchRow.addView(searchQuery)
+        searchRow.addView(searchMic)
+        searchRow.addView(goBtn)
+        updateSearchUi()
 
         clipBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -291,20 +391,34 @@ class KeyboardService : InputMethodService() {
         }
         suggestScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(42)
-            )
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
             addView(suggestBar)
         }
 
+        arrowBtn = TextView(this).apply {
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#475569"))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(38))
+            setOnClickListener { buzz(); onArrowTapped() }
+        }
+        val sugRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(arrowBtn)
+            addView(suggestScroll)
+        }
+
         root.addView(strip)
+        root.addView(searchRow)
         root.addView(clipBar)
-        root.addView(suggestScroll)
+        root.addView(sugRow)
         root.addView(resultBar)
         root.addView(keysArea)
 
         page = if (AppPrefs.kbMode(this) == 0) Page.GU_MAIN else Page.EN
         render()
+        updateTopBars()
         return root
     }
 
@@ -327,7 +441,7 @@ class KeyboardService : InputMethodService() {
         shiftState = Shift.OFF
         render()
         if (announce) {
-            setStatus(
+            flash(
                 when (mode) {
                     0 -> "ગુજરાતી લિપિ (કેમ છો)"
                     1 -> "GU.EN: ગુજરાતી English અક્ષરમાં (kem chho)"
@@ -406,6 +520,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun render() {
+        builtKeyH = keyH()
         keysArea.removeAllViews()
         langPill.text = when {
             !isEnglish() -> "ગુજરાતી"
@@ -543,7 +658,7 @@ class KeyboardService : InputMethodService() {
             return
         }
         suggestScroll.visibility = View.VISIBLE
-        val before = ic.getTextBeforeCursor(60, 0)?.toString() ?: ""
+        val before = if (searchMode) searchBuf.toString() else (ic.getTextBeforeCursor(60, 0)?.toString() ?: "")
         val items = if (AppPrefs.kbMode(this) == 3 && guBuf.isNotEmpty()) guCandidates() else Suggest.suggest(this, before)
         suggestBar.removeAllViews()
         for (item in items) {
@@ -565,9 +680,20 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun applySuggestion(item: SuggestItem) {
-        val ic = currentInputConnection ?: return
         buzz()
         hideResultBar()
+        if (searchMode) {
+            if (item.deleteBefore < 0) {
+                guBuf.setLength(0)
+            } else {
+                searchBuf.setLength(searchBuf.length - minOf(item.deleteBefore, searchBuf.length))
+            }
+            searchBuf.append(item.insert)
+            updateSearchUi()
+            scheduleRefresh()
+            return
+        }
+        val ic = currentInputConnection ?: return
         if (item.deleteBefore < 0) {
             // EN.GU candidate: replaces the word being typed
             guBuf.setLength(0)
@@ -591,7 +717,7 @@ class KeyboardService : InputMethodService() {
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         // the cursor was moved away while a word was being typed: forget it
-        if (guBuf.isNotEmpty() && candidatesStart < 0 && System.currentTimeMillis() - lastGuEdit > 400) {
+        if (!searchMode && guBuf.isNotEmpty() && candidatesStart < 0 && System.currentTimeMillis() - lastGuEdit > 400) {
             guBuf.setLength(0)
         }
         scheduleRefresh()
@@ -626,6 +752,7 @@ class KeyboardService : InputMethodService() {
             else -> 22L
         }
         updateMicLangChip()
+        if (::keysArea.isInitialized && builtKeyH != keyH()) render()
         hideClipBar(markHandled = false)
         showClipIfFresh()
         scheduleRefresh()
@@ -710,8 +837,16 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun pasteClip() {
-        val ic = currentInputConnection ?: return
         if (clipText.isEmpty()) return
+        if (searchMode) {
+            buzz()
+            searchBuf.append(clipText)
+            updateSearchUi()
+            hideClipBar()
+            scheduleRefresh()
+            return
+        }
+        val ic = currentInputConnection ?: return
         buzz()
         ic.commitText(clipText, 1)
         hideClipBar()
@@ -725,6 +860,73 @@ class KeyboardService : InputMethodService() {
         clipBar.visibility = View.GONE
     }
 
+    // ---------- Toolbar arrow + Google search bar ----------
+    private fun updateTopBars() {
+        if (!::strip.isInitialized) return
+        strip.visibility = if (toolbarOpen && !searchMode) View.VISIBLE else View.GONE
+        searchRow.visibility = if (searchMode) View.VISIBLE else View.GONE
+        arrowBtn.text = if (toolbarOpen || searchMode) "▲" else "▼"
+        updateMicUi()
+    }
+
+    private fun onArrowTapped() {
+        if (searchMode) {
+            closeSearch()
+        } else {
+            toolbarOpen = !toolbarOpen
+            updateTopBars()
+        }
+    }
+
+    private fun updateSearchUi() {
+        if (!::searchQuery.isInitialized) return
+        val t = searchBuf.toString() + (if (guBuf.isNotEmpty()) RomanGuj.convert(guBuf.toString()) else "")
+        if (t.isEmpty()) {
+            searchQuery.text = "Google Search"
+            searchQuery.setTextColor(Color.parseColor("#94A3B8"))
+        } else {
+            searchQuery.text = t
+            searchQuery.setTextColor(Color.parseColor("#0F172A"))
+        }
+    }
+
+    private fun openSearch() {
+        finishGuComposing()
+        hideClipBar()
+        hideResultBar()
+        searchBuf.setLength(0)
+        searchMode = true
+        updateSearchUi()
+        updateTopBars()
+        scheduleRefresh()
+    }
+
+    private fun closeSearch() {
+        finishGuComposing()
+        searchBuf.setLength(0)
+        searchMode = false
+        updateTopBars()
+        scheduleRefresh()
+    }
+
+    private fun runSearch() {
+        finishGuComposing()
+        val q = searchBuf.toString().trim()
+        if (q.isEmpty()) return
+        try {
+            val uri = Uri.parse("https://www.google.com/search?q=" + URLEncoder.encode(q, "UTF-8"))
+            startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            closeSearch()
+        } catch (e: Exception) {
+            Toast.makeText(this, "બ્રાઉઝર ખૂલ્યું નહીં", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Short message: in the toolbar if it is open, otherwise a small toast. */
+    private fun flash(msg: String) {
+        if (toolbarOpen && !searchMode) setStatus(msg) else Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
     // ---------- EN.GU: type English letters, get Gujarati script ----------
     private fun spaceLabel(): String = when {
         !isEnglish() -> "સ્પેસ"
@@ -734,7 +936,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun guType(c: Char) {
-        if (isPasswordField()) {
+        if (!searchMode && isPasswordField()) {
             commit(c.toString())
             return
         }
@@ -746,6 +948,11 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun updateGuComposing() {
+        if (searchMode) {
+            updateSearchUi()
+            scheduleRefresh()
+            return
+        }
         val ic = currentInputConnection ?: return
         lastGuEdit = System.currentTimeMillis()
         ic.setComposingText(if (guBuf.isEmpty()) "" else RomanGuj.convert(guBuf.toString()), 1)
@@ -755,6 +962,12 @@ class KeyboardService : InputMethodService() {
     /** Keeps the Gujarati word that is shown while typing and clears the English letters behind it. */
     private fun finishGuComposing() {
         if (guBuf.isEmpty()) return
+        if (searchMode) {
+            searchBuf.append(RomanGuj.convert(guBuf.toString()))
+            guBuf.setLength(0)
+            updateSearchUi()
+            return
+        }
         guBuf.setLength(0)
         currentInputConnection?.finishComposingText()
     }
@@ -875,8 +1088,8 @@ class KeyboardService : InputMethodService() {
                     })
                 } else {
                     row.addView(View(this).apply {
-                        layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
-                            setMargins(dp(2), dp(3), dp(2), dp(3))
+                        layoutParams = LinearLayout.LayoutParams(0, keyH(), 1f).apply {
+                            setMargins(dp(2), dp(2), dp(2), dp(2))
                         }
                     })
                 }
@@ -924,6 +1137,12 @@ class KeyboardService : InputMethodService() {
         if (continuous) muteBeep() else unmuteBeepSoon()
         if (!::micBtn.isInitialized) return
         micBtn.recording = continuous || smartRecording
+        if (::searchMic.isInitialized) {
+            searchMic.background = ovalBg(Color.parseColor(if (micBtn.recording) "#FCA5A5" else "#E2E8F0"))
+        }
+        if (::arrowBtn.isInitialized) {
+            arrowBtn.setTextColor(Color.parseColor(if (micBtn.recording && !toolbarOpen) "#DC2626" else "#475569"))
+        }
     }
 
     private fun setStatus(msg: String) {
@@ -1277,6 +1496,12 @@ class KeyboardService : InputMethodService() {
 
     private fun insertVoice(text: String) {
         finishGuComposing()
+        if (searchMode) {
+            searchBuf.append(text).append(' ')
+            updateSearchUi()
+            scheduleRefresh()
+            return
+        }
         val ic = currentInputConnection ?: return
         val t = "$text "
         ic.commitText(t, 1)
@@ -1331,7 +1556,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun showResultBar(message: String, actions: List<Pair<String, () -> Unit>>) {
-        if (!::resultBar.isInitialized) return
+        if (!::resultBar.isInitialized || searchMode) return
         resultBar.removeAllViews()
         resultBar.addView(TextView(this).apply {
             text = message
@@ -1448,6 +1673,7 @@ class KeyboardService : InputMethodService() {
         listening = false
         if (smartRecording) finishSmartRecording(false)
         finishGuComposing()
+        if (searchMode) closeSearch()
         hideResultBar()
         hideClipBar(markHandled = false)
         updateMicUi()
