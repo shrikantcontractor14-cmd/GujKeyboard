@@ -226,6 +226,37 @@ class MainActivity : Activity() {
             "તમારી બોલીના શબ્દો જો ખોટા લખાય, તો નીચેના શબ્દકોશમાં \"બોલીનો શબ્દ = પ્રમાણભૂત શબ્દ\" લખી દો."
         ))
 
+        // ---- Special words / suggestion bar ----
+        layout.addView(heading("ખાસ શબ્દો (સજેશન પટ્ટી)"))
+        layout.addView(note(
+            "કીબોર્ડની ઉપરની પટ્ટીમાં ટાઇપ કરતાં શબ્દોના સજેશન આવે છે. અહીં દરેક લાઇનમાં એક ખાસ શબ્દ લખો. " +
+                    "@ કે . થી શરૂ થતા શબ્દ (જેમ કે @gmail.com, .com) સીધા લખાણ સાથે જોડાઈ જાય છે. " +
+                    "તમારું ઈમેલ સરનામું, નામ, Claude વગેરે પણ ઉમેરી શકો.\n" +
+                    "તમે વારંવાર લખો છો એ શબ્દો કીબોર્ડ આપમેળે શીખે છે. એ ફક્ત ફોનમાં જ સચવાય છે અને પાસવર્ડ ફીલ્ડમાં શીખતું નથી."
+        ))
+        val specialBox = EditText(this).apply {
+            setText(AppPrefs.specialWordsText(this@MainActivity))
+            hint = "@gmail.com\n.com\nClaude"
+            minLines = 4
+            gravity = Gravity.TOP
+            textSize = 16f
+        }
+        layout.addView(specialBox)
+        layout.addView(Button(this).apply {
+            text = "ખાસ શબ્દો સેવ કરો"
+            setOnClickListener {
+                AppPrefs.setSpecialWords(this@MainActivity, specialBox.text.toString())
+                toast("સેવ થયું ✓")
+            }
+        })
+        layout.addView(Button(this).apply {
+            text = "શીખેલા શબ્દો ભૂંસો"
+            setOnClickListener {
+                Suggest.clearLearned(this@MainActivity)
+                toast("શીખેલા શબ્દો ભૂંસાઈ ગયા ✓")
+            }
+        })
+
         // ---- Dictionary ----
         layout.addView(heading("મારો શબ્દકોશ"))
         layout.addView(note(
@@ -292,6 +323,20 @@ object AppPrefs {
     fun autoInsert(ctx: Context) = sp(ctx).getBoolean("auto_insert", true)
     fun englishLatin(ctx: Context) = sp(ctx).getBoolean("en_latin", true)
     fun dialectStd(ctx: Context) = sp(ctx).getBoolean("dialect_std", true)
+
+    // Special words shown in the suggestion bar (one per line)
+    private val DEFAULT_SPECIAL = listOf("@gmail.com", ".com", "Claude", "WhatsApp", "Gmail", "Google")
+
+    fun specialWords(ctx: Context): List<String> {
+        val raw = sp(ctx).getString("special_words", null) ?: return DEFAULT_SPECIAL
+        return raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    fun specialWordsText(ctx: Context): String = specialWords(ctx).joinToString("\n")
+
+    fun setSpecialWords(ctx: Context, text: String) {
+        sp(ctx).edit().putString("special_words", text).apply()
+    }
 
     // Mic language: 0 = auto (detect from voice), 1 = Gujarati, 2 = English
     fun micLang(ctx: Context): Int = sp(ctx).getInt("mic_lang", 0)

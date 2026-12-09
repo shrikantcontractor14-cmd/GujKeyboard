@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
@@ -20,12 +21,14 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -51,6 +54,11 @@ class KeyboardService : InputMethodService() {
     private lateinit var langPill: TextView
     private lateinit var micBtn: MicButton
     private lateinit var micLangChip: TextView
+    private lateinit var suggestScroll: HorizontalScrollView
+    private lateinit var suggestBar: LinearLayout
+    private val mutedStreams = ArrayList<Int>()
+    private val unmuteTask = Runnable { unmuteBeepNow() }
+    private val refreshTask = Runnable { refreshSuggestions() }
     private lateinit var statusText: TextView
 
     private var recognizer: SpeechRecognizer? = null
@@ -138,12 +146,18 @@ class KeyboardService : InputMethodService() {
 
     private fun commit(text: String) {
         hideResultBar()
-        currentInputConnection?.commitText(text, 1)
+        val ic = currentInputConnection ?: return
+        if (text.length == 1 && " .,!?;:".indexOf(text[0]) >= 0 && !isPasswordField()) {
+            Suggest.learnLast(this, ic.getTextBeforeCursor(60, 0)?.toString() ?: "")
+        }
+        ic.commitText(text, 1)
+        scheduleRefresh()
     }
 
     private fun deleteOne() {
         hideResultBar()
         sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+        scheduleRefresh()
     }
 
     private fun pressEnter() {
@@ -230,7 +244,20 @@ class KeyboardService : InputMethodService() {
 
         keysArea = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
+        suggestBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        suggestScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(42)
+            )
+            addView(suggestBar)
+        }
+
         root.addView(strip)
+        root.addView(suggestScroll)
         root.addView(resultBar)
         root.addView(keysArea)
 
@@ -374,6 +401,120 @@ class KeyboardService : InputMethodService() {
     }
 
 
+    // ---------- No beep (basic mic) ----------
+    // The Google recogniser plays a start/stop sound. We silence the streams while basic dictation is on.
+    // (The smart mic with a Gemini key records silently and has no sound at all.)
+    private fun muteBeep() {
+        handler.removeCallbacks(unmuteTask)
+        if (mutedStreams.isNotEmpty()) return
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val streams = intArrayOf(
+            AudioManager.STREAM_NOTIFICATION,
+            AudioManager.STREAM_SYSTEM,
+            AudioManager.STREAM_MUSIC
+        )
+        for (stream in streams) {
+            try {
+                if (!am.isStreamMute(stream)) {
+                    am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0)
+                    mutedStreams.add(stream)
+                }
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    private fun unmuteBeepSoon() {
+        handler.removeCallbacks(unmuteTask)
+        if (mutedStreams.isNotEmpty()) handler.postDelayed(unmuteTask, 1500)
+    }
+
+    private fun unmuteBeepNow() {
+        handler.removeCallbacks(unmuteTask)
+        if (mutedStreams.isEmpty()) return
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am != null) {
+            for (stream in mutedStreams) {
+                try {
+                    am.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, 0)
+                } catch (e: Exception) {
+                }
+            }
+        }
+        mutedStreams.clear()
+    }
+
+    // ---------- Suggestion bar ----------
+    private fun isPasswordField(): Boolean {
+        val t = currentInputEditorInfo?.inputType ?: return false
+        val cls = t and InputType.TYPE_MASK_CLASS
+        val v = t and InputType.TYPE_MASK_VARIATION
+        if (cls == InputType.TYPE_CLASS_TEXT) {
+            return v == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                    v == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                    v == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+        }
+        if (cls == InputType.TYPE_CLASS_NUMBER) {
+            return v == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        }
+        return false
+    }
+
+    private fun scheduleRefresh() {
+        handler.removeCallbacks(refreshTask)
+        handler.postDelayed(refreshTask, 40)
+    }
+
+    private fun refreshSuggestions() {
+        if (!::suggestBar.isInitialized) return
+        val ic = currentInputConnection
+        if (ic == null || smartRecording || isPasswordField()) {
+            suggestScroll.visibility = View.GONE
+            return
+        }
+        suggestScroll.visibility = View.VISIBLE
+        val before = ic.getTextBeforeCursor(60, 0)?.toString() ?: ""
+        val items = Suggest.suggest(this, before)
+        suggestBar.removeAllViews()
+        for (item in items) {
+            suggestBar.addView(TextView(this).apply {
+                text = item.label
+                textSize = 15f
+                setTextColor(Color.parseColor("#0F172A"))
+                gravity = Gravity.CENTER
+                background = bg(Color.WHITE, 16)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(dp(4), 0, dp(4), 0) }
+                setOnClickListener { applySuggestion(item) }
+            })
+        }
+        suggestScroll.scrollTo(0, 0)
+    }
+
+    private fun applySuggestion(item: SuggestItem) {
+        val ic = currentInputConnection ?: return
+        buzz()
+        hideResultBar()
+        ic.beginBatchEdit()
+        if (item.deleteBefore > 0) ic.deleteSurroundingText(item.deleteBefore, 0)
+        ic.commitText(item.insert, 1)
+        ic.endBatchEdit()
+        Suggest.learnText(this, item.insert)
+        scheduleRefresh()
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int, oldSelEnd: Int,
+        newSelStart: Int, newSelEnd: Int,
+        candidatesStart: Int, candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        scheduleRefresh()
+    }
+
     // ---------- Vibration ----------
     @Suppress("DEPRECATION")
     private fun buzz() {
@@ -403,6 +544,7 @@ class KeyboardService : InputMethodService() {
             else -> 22L
         }
         updateMicLangChip()
+        scheduleRefresh()
     }
 
     // ---------- Emoji ----------
@@ -547,6 +689,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun updateMicUi() {
+        if (continuous) muteBeep() else unmuteBeepSoon()
         if (!::micBtn.isInitialized) return
         micBtn.recording = continuous || smartRecording
     }
@@ -556,6 +699,10 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun onMicTapped() {
+        if (isPasswordField() && !smartRecording && !continuous) {
+            setStatus("પાસવર્ડ ફીલ્ડમાં માઇક બંધ છે")
+            return
+        }
         if (smartRecording) {
             finishSmartRecording(true)
             return
@@ -691,7 +838,9 @@ class KeyboardService : InputMethodService() {
                 ?.trim()
                 .orEmpty()
             if (text.isNotEmpty()) {
-                commit(UserDict.apply(this@KeyboardService, LocalCleaner.clean(text)) + " ")
+                val finalText = UserDict.apply(this@KeyboardService, LocalCleaner.clean(text))
+                commit("$finalText ")
+                if (!isPasswordField()) Suggest.learnText(this@KeyboardService, finalText)
                 silentCycles = 0
                 setStatus("")
             } else {
@@ -776,6 +925,7 @@ class KeyboardService : InputMethodService() {
             setStatus("")
             updateMicUi()
             showVoicePanel()
+            scheduleRefresh()
             handler.post(pollTask)
         } catch (e: Exception) {
             releaseRecorder()
@@ -808,6 +958,7 @@ class KeyboardService : InputMethodService() {
         smartRecording = false
         updateMicUi()
         render()
+        scheduleRefresh()
         if (file == null) return
         if (!send) {
             file.delete()
@@ -899,6 +1050,8 @@ class KeyboardService : InputMethodService() {
         val t = "$text "
         ic.commitText(t, 1)
         lastInserted = t
+        if (!isPasswordField()) Suggest.learnText(this, text)
+        scheduleRefresh()
     }
 
     // Replace the text we inserted last (only if the cursor is still right after it)
@@ -918,6 +1071,7 @@ class KeyboardService : InputMethodService() {
         if (t.isNotEmpty()) ic.commitText(t, 1)
         ic.endBatchEdit()
         lastInserted = t
+        scheduleRefresh()
         return true
     }
 
@@ -1048,6 +1202,8 @@ class KeyboardService : InputMethodService() {
         recognizer?.destroy()
         recognizer = null
         releaseRecorder()
+        unmuteBeepNow()
+        Suggest.save(this)
         super.onDestroy()
     }
 
@@ -1060,6 +1216,8 @@ class KeyboardService : InputMethodService() {
         if (smartRecording) finishSmartRecording(false)
         hideResultBar()
         updateMicUi()
+        unmuteBeepNow()
+        Suggest.save(this)
         setStatus("")
         repeatTask?.let { handler.removeCallbacks(it) }
         repeatTask = null
