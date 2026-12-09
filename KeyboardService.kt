@@ -62,7 +62,6 @@ class KeyboardService : InputMethodService() {
     private val unmuteTask = Runnable { unmuteBeepNow() }
     private val refreshTask = Runnable { refreshSuggestions() }
     private lateinit var statusText: TextView
-    private lateinit var scriptChip: TextView
 
     // Clipboard paste pop-up
     private lateinit var clipBar: LinearLayout
@@ -244,29 +243,8 @@ class KeyboardService : InputMethodService() {
         }
         updateMicLangChip()
 
-        // Gujarati output script: ગુ = Gujarati script, Abc = Gujarati in English letters
-        scriptChip = TextView(this).apply {
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, dp(6), 0) }
-            setOnClickListener {
-                buzz()
-                val roman = !AppPrefs.isRoman(this@KeyboardService)
-                AppPrefs.setGujScript(this@KeyboardService, if (roman) 1 else 0)
-                updateScriptChip()
-                setStatus(if (roman) "ગુજરાતી હવે English અક્ષરમાં (kem chho)" else "ગુજરાતી હવે ગુજરાતી લિપિમાં (કેમ છો)")
-                scheduleRefresh()
-            }
-        }
-        updateScriptChip()
-
         strip.addView(langPill)
         strip.addView(statusText)
-        strip.addView(scriptChip)
         strip.addView(micLangChip)
         strip.addView(micBtn)
 
@@ -314,6 +292,7 @@ class KeyboardService : InputMethodService() {
         root.addView(resultBar)
         root.addView(keysArea)
 
+        page = if (AppPrefs.kbMode(this) == 0) Page.GU_MAIN else Page.EN
         render()
         return root
     }
@@ -325,10 +304,26 @@ class KeyboardService : InputMethodService() {
         else -> false
     }
 
+    // Modes: 0 = ગુજરાતી (Gujarati script keys), 1 = GU.EN (Gujarati in English letters), 2 = English
     private fun toggleLanguage() {
-        page = if (isEnglish()) Page.GU_MAIN else Page.EN
+        applyMode((AppPrefs.kbMode(this) + 1) % 3, announce = true)
+    }
+
+    private fun applyMode(mode: Int, announce: Boolean = false) {
+        AppPrefs.setKbMode(this, mode)
+        page = if (mode == 0) Page.GU_MAIN else Page.EN
         shiftState = Shift.OFF
         render()
+        if (announce) {
+            setStatus(
+                when (mode) {
+                    0 -> "ગુજરાતી લિપિ (કેમ છો)"
+                    1 -> "GU.EN: ગુજરાતી English અક્ષરમાં (kem chho)"
+                    else -> "English"
+                }
+            )
+        }
+        scheduleRefresh()
     }
 
     // Tap = next letter capital, quick double-tap = CAPS LOCK, tap again = back to small
@@ -395,7 +390,11 @@ class KeyboardService : InputMethodService() {
 
     private fun render() {
         keysArea.removeAllViews()
-        langPill.text = if (isEnglish()) "English" else "ગુજરાતી"
+        langPill.text = when {
+            !isEnglish() -> "ગુજરાતી"
+            AppPrefs.isRoman(this) -> "GU.EN"
+            else -> "English"
+        }
 
         if (page == Page.EMOJI) {
             renderEmoji()
@@ -597,7 +596,6 @@ class KeyboardService : InputMethodService() {
             else -> 22L
         }
         updateMicLangChip()
-        updateScriptChip()
         hideClipBar(markHandled = false)
         showClipIfFresh()
         scheduleRefresh()
@@ -697,15 +695,7 @@ class KeyboardService : InputMethodService() {
         clipBar.visibility = View.GONE
     }
 
-    // ---------- Gujarati script (Gujarati letters / English letters) ----------
-    private fun updateScriptChip() {
-        if (!::scriptChip.isInitialized) return
-        val roman = AppPrefs.isRoman(this)
-        scriptChip.text = if (roman) "Abc" else "ગુ"
-        scriptChip.setTextColor(if (roman) Color.WHITE else Color.parseColor("#334155"))
-        scriptChip.background = bg(Color.parseColor(if (roman) "#7C3AED" else "#E2E8F0"), 14)
-    }
-
+    // ---------- Three modes: ગુજરાતી / GU.EN / English ----------
     /** In "English letters" mode, any Gujarati script in dictated text is written in English letters. */
     private fun scriptOut(text: String): String =
         if (AppPrefs.isRoman(this)) GujRoman.convert(text) else text
@@ -1189,16 +1179,12 @@ class KeyboardService : InputMethodService() {
 
     // If you speak Gujarati on the English keyboard (or the opposite), switch the keyboard to match.
     private fun autoSwitchLanguage(language: String, clean: String) {
-        if (AppPrefs.isRoman(this)) return   // English-letters mode: stay on the English keys
+        if (AppPrefs.isRoman(this)) return   // GU.EN mode: stay on the English keys
         if (clean.trim().split(Regex("\\s+")).size < 2) return
         if (language == "gu" && isEnglish()) {
-            page = Page.GU_MAIN
-            shiftState = Shift.OFF
-            render()
+            applyMode(0)
         } else if (language == "en" && !isEnglish()) {
-            page = Page.EN
-            shiftState = Shift.OFF
-            render()
+            applyMode(2)
         }
     }
 

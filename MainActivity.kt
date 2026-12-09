@@ -101,20 +101,14 @@ class MainActivity : Activity() {
             textSize = 18f
         })
 
-        // ---- Gujarati script ----
-        layout.addView(heading("ગુજરાતી કયા અક્ષરમાં લખાય"))
+        // ---- Keyboard modes ----
+        layout.addView(heading("કીબોર્ડના ત્રણ મોડ"))
         layout.addView(note(
-            "૧) ગુજરાતી લિપિ: \"કેમ છો\"\n" +
-                    "૨) English અક્ષરમાં ગુજરાતી: \"kem chho\"\n" +
-                    "બોલીને લખતી વખતે (માઇક) આ પસંદગી લાગુ પડે છે, અને સજેશન પણ એ જ અક્ષરમાં આવે છે. " +
-                    "કીબોર્ડની ઉપરની પટ્ટીમાં \"ગુ / Abc\" બટનથી પણ બદલી શકાય."
+            "૧) ગુજરાતી: ગુજરાતી લિપિ (કેમ છો)\n" +
+                    "૨) GU.EN: ગુજરાતી English અક્ષરમાં (kem chho). English કી, સજેશન અને માઇક બધું English અક્ષરમાં ગુજરાતી.\n" +
+                    "૩) English: સાદું English.\n" +
+                    "કીબોર્ડમાં ઉપર ડાબી બાજુના ભાષા બટન કે 🌐 દબાવતાં ત્રણેય વારાફરતી બદલાય છે. છેલ્લો પસંદ કરેલો મોડ યાદ રહે છે."
         ))
-        layout.addView(
-            spinner(
-                listOf("ગુજરાતી લિપિ (કેમ છો)", "English અક્ષરમાં ગુજરાતી (kem chho)"),
-                AppPrefs.gujScript(this)
-            ) { AppPrefs.setGujScript(this@MainActivity, it) }
-        )
 
         // ---- Clipboard paste pop-up ----
         layout.addView(heading("કોપી કરેલું પેસ્ટ"))
@@ -377,12 +371,12 @@ object AppPrefs {
         sp(ctx).edit().putInt("dialect_region", v).apply()
     }
 
-    // Gujarati output script: 0 = Gujarati script (default), 1 = Roman (Gujarati written in English letters)
-    fun gujScript(ctx: Context): Int = sp(ctx).getInt("guj_script", 0)
-    fun setGujScript(ctx: Context, v: Int) {
-        sp(ctx).edit().putInt("guj_script", v).apply()
+    // Keyboard mode: 0 = ગુજરાતી (Gujarati script), 1 = GU.EN (Gujarati in English letters), 2 = English
+    fun kbMode(ctx: Context): Int = sp(ctx).getInt("kb_mode", 0)
+    fun setKbMode(ctx: Context, v: Int) {
+        sp(ctx).edit().putInt("kb_mode", v).apply()
     }
-    fun isRoman(ctx: Context) = gujScript(ctx) == 1
+    fun isRoman(ctx: Context) = kbMode(ctx) == 1
 
     // Pop-up with a Paste button after you copy something
     fun clipPopup(ctx: Context) = sp(ctx).getBoolean("clip_popup", true)
