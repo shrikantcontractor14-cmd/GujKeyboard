@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="gu">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gujarati Voice-to-Clean-Text Tester</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: #f4f6f8;
+      color: #1a1a1a;
+    }
+    .container {
+      max-width: 640px;
+      margin: 0 auto;
+      background: #ffffff;
+      border-radius: 12px;
+      padding: 18px;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.06);
+    }
+    h1 { font-size: 1.25rem; margin: 0 0 6px; }
+    p.sub { font-size: 0.9rem; color: #555; margin: 0 0 16px; }
+    label { display: block; font-weight: 600; margin: 12px 0 6px; font-size: 0.92rem; }
+    textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #cfd6dd;
+      border-radius: 8px;
+      font-size: 1rem;
+      line-height: 1.45;
+      resize: vertical;
+    }
+    .row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    button {
+      padding: 10px 14px;
+      border: none;
+      border-radius: 8px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary { background: #1d4ed8; color: #fff; }
+    .btn-secondary { background: #e5e7eb; color: #111827; }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .chip {
+      background: #eef2ff;
+      color: #1e3a8a;
+      border: 1px solid #c7d2fe;
+      padding: 6px 10px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      cursor: pointer;
+      text-align: left;
+    }
+    .status {
+      margin-top: 8px;
+      font-size: 0.85rem;
+      color: #047857;
+      min-height: 18px;
+    }
+    .preview-box {
+      background: #f9fafb;
+      border: 1px dashed #cbd5e1;
+      border-radius: 8px;
+      padding: 12px;
+      margin-top: 8px;
+      white-space: pre-wrap;
+      font-size: 0.95rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>ગુજરાતી Voice-to-Clean-Text ટેસ્ટર</h1>
+    <p class="sub">બોલી અથવા ફંબલ વાળું વાક્ય લખો, System Prompt કોપી કરો અને AI ચેટમાં ચકાસો.</p>
+
+    <label for="rawInput">1. બોલાયેલું / ફંબલ વાક્ય (અથવા કીબોર્ડ માઈકથી બોલો)</label>
+    <textarea id="rawInput" rows="3" placeholder="દા.ત., હું... હું વયો ગ્યો તો..."></textarea>
+
+    <div class="row">
+      <button class="btn-primary" onclick="copyCombined()">Prompt + વાક્ય Copy કરો</button>
+      <button class="btn-secondary" onclick="copyOnlyPrompt()">ફક્ત System Prompt Copy કરો</button>
+      <button class="btn-secondary" onclick="clearInput()">સાફ કરો</button>
+    </div>
+    <div class="status" id="statusMsg"></div>
+
+    <label>2. ઝડપી ટેસ્ટ માટે તૈયાર 10 વાક્યો (ક્લિક કરો)</label>
+    <div class="chips" id="sampleChips"></div>
+
+    <label>3. System Prompt (AI ચેટમાં પેસ્ટ કરવા માટે)</label>
+    <div class="preview-box" id="promptBox">તમે એક ગુજરાતી "Voice-to-Clean-Text" આસિસ્ટન્ટ છો. તમારું કામ યુઝર દ્વારા બોલાયેલા વાક્યો (જેમાં પ્રાદેશિક બોલી, શબ્દ-ફંબલ, રિપીટેશન અથવા સેલ્ફ-કરેક્શન હોઈ શકે છે) માંથી યુઝરનો અસલ અર્થ સમજીને ચોખ્ખું, સાચી જોડણી વાળું અને પ્રોપર (Standard) ગુજરાતી લખાણ આપવાનું છે.
+
+નિયમો:
+1. બોલી-થી-પ્રોપર ગુજરાતી: સૌરાષ્ટ્ર/કાઠિયાવાડ, ઉત્તર ગુજરાત/મહેસાણા, ચરોતર, દક્ષિણ ગુજરાત કે અન્ય કોઈપણ પ્રાદેશિક બોલીના શબ્દો અને વાક્યરચનાને માનક (Standard) અને સમજી શકાય તેવા પ્રોપર ગુજરાતીમાં રૂપાંતરિત કરો.
+2. ફંબલ અને રિપીટેશન દૂર કરો: અટકેલા શબ્દો, ખચકાટ, બિનજરૂરી પુનરાવર્તન અને અધૂરા ફંબલ કાઢી નાખો.
+3. સેલ્ફ-કરેક્શનનો નિયમ: જો બોલનાર પોતાનો જ શબ્દ, સમય, તારીખ, સ્થળ કે વિચાર સુધારે (જેમ કે "2 વાગ્યે... ના ના 4 વાગ્યે" અથવા "કાલે... મતલબ પરમદિવસે"), તો હંમેશા છેલ્લો સુધારેલો અને અંતિમ નિર્ણય જ માન્ય રાખો.
+4. કોઈ અર્થ બદલવો નહીં: યુઝરનો મૂળ મતલબ, ભાવના કે માહિતી બદલશો નહીં; ફક્ત અસ્પષ્ટતા અને ફંબલ દૂર કરીને લખાણ સુધારો.
+5. ફક્ત અંતિમ ટેક્સ્ટ આપો: જવાબમાં કોઈ સમજૂતી, ટિપ્પણી, બુલેટ્સ કે વધારાના શબ્દો લખશો નહીં. ફક્ત સુધારેલું પ્રોપર ગુજરાતી વાક્ય જ આપો.</div>
+  </div>
+
+  <script>
+    const samples = [
+      "હું વયો ગ્યો તો",
+      "તું ચ્યો ગ્યો તો?",
+      "અલ્યા ભઈ, ઓમ આય ને જરા",
+      "એલા, પેલું કામ થયું કે નઈ?",
+      "કાલે... કાલે મતલબ પરમદિવસે આપણે મળશું",
+      "મારે 2 વાગ્યે... ના ના 4 વાગ્યે ક્લિનિક પહોંચવાનું છે",
+      "ઈ... ઈ મને કે'તો'તો કે આજ સાંજે આવશે",
+      "હુ... હુ કે'વું તું કે ચોપડી લાયો કે?",
+      "આપણે બજારમાંથી... ઊભો રે, બજાર નહીં પણ મેડિકલમાંથી દવા લેવી છે",
+      "હું ઓફિસ... એટલે કે ઘરેથી જ કામ કરું છું"
+    ];
+
+    const chipsContainer = document.getElementById("sampleChips");
+    const rawInput = document.getElementById("rawInput");
+    const promptBox = document.getElementById("promptBox");
+    const statusMsg = document.getElementById("statusMsg");
+
+    samples.forEach((text, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip";
+      btn.textContent = `${idx + 1}. ${text}`;
+      btn.onclick = () => {
+        rawInput.value = text;
+        statusMsg.textContent = `ટેસ્ટ વાક્ય #${idx + 1} લોડ થયું.`;
+      };
+      chipsContainer.appendChild(btn);
+    });
+
+    function copyText(text, msg) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => {
+          statusMsg.textContent = msg;
+        }).catch(() => fallbackCopy(text, msg));
+      } else {
+        fallbackCopy(text, msg);
+      }
+    }
+
+    function fallbackCopy(text, msg) {
+      const temp = document.createElement("textarea");
+      temp.value = text;
+      document.body.appendChild(temp);
+      temp.select();
+      document.execCommand("copy");
+      document.body.removeChild(temp);
+      statusMsg.textContent = msg;
+    }
+
+    function copyOnlyPrompt() {
+      copyText(promptBox.textContent.trim(), "System Prompt કોપી થઈ ગયો!");
+    }
+
+    function copyCombined() {
+      const sentence = rawInput.value.trim();
+      if (!sentence) {
+        statusMsg.textContent = "પહેલા કોઈ વાક્ય લખો અથવા નીચેથી ટેસ્ટ વાક્ય પસંદ કરો.";
+        return;
+      }
+      const combined = `${promptBox.textContent.trim()}\n\nઇનપુટ વાક્ય:\n${sentence}`;
+      copyText(combined, "System Prompt + તમારું વાક્ય કોપી થઈ ગયું! હવે AI ચેટમાં પેસ્ટ કરો.");
+    }
+
+    function clearInput() {
+      rawInput.value = "";
+      statusMsg.textContent = "ઇનપુટ સાફ કર્યું.";
+    }
+  </script>
+</body>
+</html>

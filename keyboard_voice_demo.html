@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="gu">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Keyboard Live Voice Demo (Dialect & Fumble Clean)</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; user-select: none; }
+    body {
+      margin: 0;
+      padding: 14px;
+      background: #eef2f6;
+      color: #111827;
+    }
+    .phone-frame {
+      max-width: 440px;
+      margin: 0 auto;
+      background: #ffffff;
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.08);
+      border: 1px solid #d1d5db;
+    }
+    .app-area {
+      padding: 14px;
+      background: #f8fafc;
+      border-bottom: 1px solid #e5e7eb;
+    }
+    .app-label {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: #4b5563;
+      margin-bottom: 6px;
+      display: flex;
+      justify-content: space-between;
+    }
+    textarea {
+      width: 100%;
+      min-height: 88px;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      font-size: 1rem;
+      line-height: 1.5;
+      background: #ffffff;
+      color: #111827;
+      user-select: text;
+    }
+    .ime {
+      background: #dfe5ec;
+      padding: 8px 6px 10px;
+    }
+    .candidate-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      background: #eef2f7;
+      padding: 6px 8px;
+      border-radius: 10px;
+      margin-bottom: 8px;
+      overflow-x: auto;
+    }
+    .pill {
+      border: none;
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .pill-lang { background: #1d4ed8; color: #ffffff; }
+    .pill-mode { background: #dbeafe; color: #1e3a8a; }
+    .voice-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: #ffffff;
+      border-radius: 10px;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+      border: 1px solid #cbd5e1;
+    }
+    .mic-btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: none;
+      background: #dc2626;
+      color: #ffffff;
+      font-size: 1.2rem;
+      font-weight: 700;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .mic-btn.listening {
+      background: #16a34a;
+      box-shadow: 0 0 0 4px rgba(22, 163, 74, 0.25);
+    }
+    .voice-info {
+      flex: 1;
+      font-size: 0.8rem;
+      line-height: 1.35;
+    }
+    .voice-status { font-weight: 700; color: #1d4ed8; }
+    .voice-raw { color: #374151; margin-top: 2px; word-break: break-word; }
+    .voice-clean { color: #047857; font-weight: 600; margin-top: 2px; word-break: break-word; }
+    .btn-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .action-btn {
+      border: none;
+      border-radius: 7px;
+      padding: 6px 9px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .insert-clean { background: #0f766e; color: #ffffff; }
+    .insert-raw { background: #e5e7eb; color: #1f2937; }
+    .keys-row {
+      display: flex;
+      gap: 5px;
+      margin-bottom: 6px;
+    }
+    .key {
+      flex: 1;
+      height: 42px;
+      border: none;
+      border-radius: 8px;
+      background: #ffffff;
+      color: #111827;
+      font-size: 1rem;
+      font-weight: 600;
+      box-shadow: 0 1px 0 #9ca3af;
+      cursor: pointer;
+    }
+    .key:active { background: #cbd5e1; transform: translateY(1px); }
+    .key-fn {
+      flex: 1.4;
+      background: #cbd5e1;
+      font-size: 0.85rem;
+      font-weight: 700;
+    }
+    .key-space { flex: 3.6; font-size: 0.85rem; color: #374151; }
+    .key-enter { flex: 1.5; background: #2563eb; color: #ffffff; font-size: 0.85rem; }
+    .note {
+      padding: 10px 14px;
+      font-size: 0.76rem;
+      color: #4b5563;
+      background: #f9fafb;
+      border-top: 1px solid #e5e7eb;
+      line-height: 1.45;
+    }
+  </style>
+</head>
+<body>
+  <div class="phone-frame">
+    <div class="app-area">
+      <div class="app-label">
+        <span>Target Input Box</span>
+        <span id="charCount">0 અક્ષરો</span>
+      </div>
+      <textarea id="targetBox" placeholder="માઈકથી બોલો અથવા નીચેની કીઝ વાપરો..."></textarea>
+    </div>
+
+    <div class="ime">
+      <div class="candidate-strip">
+        <button class="pill pill-lang" id="langBtn" onclick="toggleLang()">GU (gu-IN)</button>
+        <button class="pill pill-mode" id="modeBtn" onclick="toggleMode()">Standard</button>
+      </div>
+
+      <div class="voice-bar">
+        <button class="mic-btn" id="micBtn" onclick="toggleSpeech()">🎤</button>
+        <div class="voice-info">
+          <div class="voice-status" id="voiceStatus">🎤 દબાવીને બોલો</div>
+          <div class="voice-raw" id="voiceRaw">RAW: —</div>
+          <div class="voice-clean" id="voiceClean">CLEAN: —</div>
+        </div>
+        <div class="btn-group">
+          <button class="action-btn insert-clean" onclick="insertFrom('clean')">Clean લખો</button>
+          <button class="action-btn insert-raw" onclick="insertFrom('raw')">Raw લખો</button>
+        </div>
+      </div>
+
+      <div id="keysContainer"></div>
+    </div>
+
+    <div class="note">
+      ટિપ: <strong>Standard</strong> મોડમાં સૌરાષ્ટ્ર અને ઉત્તર ગુજરાતની બોલી + ફંબલ સુધારાના નિયમો લાગુ પડે છે; <strong>Auto</strong> મોડમાં માત્ર સ્પેસ/રિપીટ/ફંબલ સાફ થાય છે.
+    </div>
+  </div>
+
+  <script>
+    let isGujarati = true;
+    let isStandardMode = true;
+    let isListening = false;
+    let lastRaw = "";
+    let lastClean = "";
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognition = null;
+
+    if (SpeechRecognition) {
+      recognition = new SpeechRecognition();
+      recognition.continuous = false;
+      recognition.interimResults = true;
+
+      recognition.onstart = () => {
+        isListening = true;
+        document.getElementById("micBtn").classList.add("listening");
+        document.getElementById("voiceStatus").textContent = "સાંભળી રહ્યો છું... બોલો";
+      };
+
+      recognition.onresult = (event) => {
+        let transcript = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          transcript += event.results[i][0].transcript;
+        }
+        lastRaw = transcript.trim();
+        lastClean = cleanGujaratiText(lastRaw, isStandardMode);
+        document.getElementById("voiceRaw").textContent = `RAW: ${lastRaw || "—"}`;
+        document.getElementById("voiceClean").textContent = `CLEAN: ${lastClean || "—"}`;
+      };
+
+      recognition.onerror = (event) => {
+        document.getElementById("voiceStatus").textContent = `માઈક ભૂલ: ${event.error}`;
+      };
+
+      recognition.onend = () => {
+        isListening = false;
+        document.getElementById("micBtn").classList.remove("listening");
+        if (lastRaw) {
+          document.getElementById("voiceStatus").textContent = "બોલવાનું પૂર્ણ — 'Clean લખો' દબાવો";
+        } else {
+          document.getElementById("voiceStatus").textContent = "🎤 દબાવીને ફરી બોલો";
+        }
+      };
+    }
+
+    // સૌરાષ્ટ્ર, ઉત્તર ગુજરાત અને ફંબલ સુધારવાના નિયમો
+    function cleanGujaratiText(text, standardMode = true) {
+      if (!text) return "";
+      let out = text.replace(/\s+/g, " ").trim();
+
+      // 1. ફંબલ / સેલ્ફ-કરેક્શન નિયમો: "ના ના", "નહીં પણ", "મતલબ", "એટલે કે" પછીનો ભાગ રાખવો
+      out = out.replace(/.*?(?:ના ના|નહીં પણ|નહિ પણ|મતલબ|એટલે કે)\s+/gi, "");
+
+      // 2. સતત રિપીટ થતા શબ્દો અને ખચકાટના શબ્દો દૂર કરવા
+      out = out.replace(/\b(\S+)\s+\1\b/gi, "$1");
+      out = out.replace(/\b(હું|હુ|ઈ|એ|આ|તમે|અમે)\s+\1\b/gi, "$1");
+      out = out.replace(/(?:^|\s)(?:ઊભો રે|ઉભો રે|અરે|એટલે)(?=\s|$)/g, " ");
+      out = out.replace(/\s+/g, " ").trim();
+
+      if (!standardMode) {
+        return out;
+      }
+
+      // 3. ઉત્તર ગુજરાત (મહેસાણા / પાટણ / બનાસકાંઠા) બોલી → પ્રોપર ગુજરાતી
+      const northGujaratiRules = [
+        [/તું\s+ચ્યો\s+ગ્યો\s+તો\??/g, "તું ક્યાં ગયો હતો?"],
+        [/તું\s+ચ્યો\s+જ્યો\s+તો\??/g, "તું ક્યાં ગયો હતો?"],
+        [/\bચ્યો\b/g, "ક્યાં"],
+        [/\bચ્યાં\b/g, "ક્યાં"],
+        [/\bગ્યો\s+તો\b/g, "ગયો હતો"],
+        [/\bગઈ\s+તી\b/g, "ગઈ હતી"],
+        [/\bગયા\s+તા\b/g, "ગયા હતા"],
+        [/\bલાયો\b/g, "લાવ્યો"],
+        [/\bકે'વું\s+તું\b/g, "કહેવું હતું"],
+        [/\bકેવું\s+તું\b/g, "કહેવું હતું"],
+        [/\bહુ\b/g, "હું"]
+      ];
+
+      // 4. સૌરાષ્ટ્ર (કાઠિયાવાડ) બોલી → પ્રોપર ગુજરાતી
+      const saurashtraRules = [
+        [/હું\s+વયો\s+ગ્યો\s+તો/g, "હું જતો રહ્યો હતો"],
+        [/\bવયો\s+ગ્યો\b/g, "જતો રહ્યો"],
+        [/\bવયો\b/g, "જતો રહ્યો"],
+        [/\bગ્યો\s+તો\b/g, "ગયો હતો"],
+        [/\bઈ\b/g, "તે"],
+        [/\bકે'તો'તો\b/g, "કહેતો હતો"],
+        [/\bકેતો'તો\b/g, "કહેતો હતો"],
+        [/\bકે'તી'તી\b/g, "કહેતી હતી"],
+        [/\bઆજ\b/g, "આજે"],
+        [/\bકાલ\b/g, "કાલે"],
+        [/\bનઈ\b/g, "નહીં"]
+      ];
+
+      [...northGujaratiRules, ...saurashtraRules].forEach(([pattern, replacement]) => {
+        out = out.replace(pattern, replacement);
+      });
+
+      // 5. અંતિમ સ્પેસ અને પ્રશ્નાર્થ વિરામચિહ્ન સુધારો
+      out = out.replace(/\s+/g, " ").trim();
+      if (/^(તું\s+ક્યાં|ક્યાં|શું|કેમ|ક્યારે|કેટલા)/.test(out) && !out.endsWith("?")) {
+        out += "?";
+      }
+
+      return out;
+    }
+
+    function toggleSpeech() {
+      if (!recognition) {
+        document.getElementById("voiceStatus").textContent = "આ બ્રાઉઝરમાં SpeechRecognition સપોર્ટ નથી";
+        return;
+      }
+      if (isListening) {
+        recognition.stop();
+      } else {
+        recognition.lang = isGujarati ? "gu-IN" : "en-IN";
+        recognition.start();
+      }
+    }
+
+    function insertFrom(type) {
+      const val = type === "clean" ? lastClean : lastRaw;
+      if (!val) return;
+      insertText(val + " ");
+    }
+
+    const guRows = [
+      ["ક", "ખ", "ગ", "ઘ", "ચ", "છ", "જ", "ઝ", "ટ", "ઠ"],
+      ["ડ", "ઢ", "ત", "થ", "દ", "ધ", "ન", "પ", "ફ", "બ"],
+      ["ભ", "મ", "ય", "ર", "લ", "વ", "શ", "ષ", "સ", "હ"]
+    ];
+
+    const enRows = [
+      ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
+      ["a", "s", "d", "f", "g", "h", "j", "k", "l"],
+      ["z", "x", "c", "v", "b", "n", "m"]
+    ];
+
+    const targetBox = document.getElementById("targetBox");
+    const charCount = document.getElementById("charCount");
+    const keysContainer = document.getElementById("keysContainer");
+
+    function updateCount() {
+      charCount.textContent = `${targetBox.value.length} અક્ષરો`;
+    }
+
+    function insertText(val) {
+      targetBox.value += val;
+      updateCount();
+    }
+
+    function backspace() {
+      targetBox.value = targetBox.value.slice(0, -1);
+      updateCount();
+    }
+
+    function renderKeys() {
+      keysContainer.innerHTML = "";
+      const rows = isGujarati ? guRows : enRows;
+
+      rows.forEach((r) => {
+        const rowDiv = document.createElement("div");
+        rowDiv.className = "keys-row";
+        r.forEach((ch) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "key";
+          btn.textContent = ch;
+          btn.onclick = () => insertText(ch);
+          rowDiv.appendChild(btn);
+        });
+        keysContainer.appendChild(rowDiv);
+      });
+
+      const bottomRow = document.createElement("div");
+      bottomRow.className = "keys-row";
+
+      const modeKey = document.createElement("button");
+      modeKey.type = "button";
+      modeKey.className = "key key-fn";
+      modeKey.textContent = isGujarati ? "ABC" : "ગુજ";
+      modeKey.onclick = toggleLang;
+
+      const spaceKey = document.createElement("button");
+      spaceKey.type = "button";
+      spaceKey.className = "key key-space";
+      spaceKey.textContent = isGujarati ? "સ્પેસ (ગુજરાતી)" : "Space (English)";
+      spaceKey.onclick = () => insertText(" ");
+
+      const delKey = document.createElement("button");
+      delKey.type = "button";
+      delKey.className = "key key-fn";
+      delKey.textContent = "⌫";
+      delKey.onclick = backspace;
+
+      const enterKey = document.createElement("button");
+      enterKey.type = "button";
+      enterKey.className = "key key-enter";
+      enterKey.textContent = "↵";
+      enterKey.onclick = () => insertText("\n");
+
+      bottomRow.append(modeKey, spaceKey, delKey, enterKey);
+      keysContainer.appendChild(bottomRow);
+    }
+
+    function toggleLang() {
+      isGujarati = !isGujarati;
+      document.getElementById("langBtn").textContent = isGujarati ? "GU (gu-IN)" : "EN (en-IN)";
+      renderKeys();
+    }
+
+    function toggleMode() {
+      isStandardMode = !isStandardMode;
+      document.getElementById("modeBtn").textContent = isStandardMode ? "Standard" : "Auto";
+      if (lastRaw) {
+        lastClean = cleanGujaratiText(lastRaw, isStandardMode);
+        document.getElementById("voiceClean").textContent = `CLEAN: ${lastClean || "—"}`;
+      }
+    }
+
+    targetBox.addEventListener("input", updateCount);
+    renderKeys();
+  </script>
+</body>
+</html>

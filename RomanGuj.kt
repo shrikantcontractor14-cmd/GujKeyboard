@@ -1,153 +1,138 @@
 package com.example.gujkeyboard
 
 /**
- * Phonetic typing: English letters  ->  Gujarati script.   kem -> કેમ,  tame -> તમે,  chhe -> છે
- * Used by the EN.GU keyboard mode.
- *
- * Simple rules:
- *   a = (hidden a)   aa = ા   i = િ   ee = ી   u = ુ   oo = ૂ   e = ે   ai = ૈ   o = ો   au = ૌ
- *   word-final "a" -> ા,  word-final "i" -> ી   (kya -> ક્યા, mari -> મરી)
- *   kh gh ch chh jh th dh ph bh sh ksh are single letters
- *   r / y after a consonant join it (pr, kr, tr, ky, ty ...), also tt, dd, st, sp, kt ...
- *   n / m before another consonant become anusvara (sangit -> સંગિત, kampni -> કંપની)
- * The suggestion bar offers variants (ં, ણ, ળ, ટ ઠ ડ ઢ, ી ૂ) for anything the rules cannot guess.
+ * Roman Gujarati -> Gujarati script transliteration used by EN.GU mode.
+ * The converter is intentionally deterministic and offline. It keeps English
+ * punctuation/spaces and supports common Gujarati chat spellings.
  */
 object RomanGuj {
+    private const val VIRAMA = '\u0ACD'
 
-    private class Tok(val kind: Char, val roman: String, val guj: String)   // 'C' consonant, 'V' vowel, 'X' other
-
-    private val cons3 = mapOf("chh" to "છ", "ksh" to "ક્ષ")
-    private val cons2 = mapOf(
-        "ch" to "ચ", "kh" to "ખ", "gh" to "ઘ", "jh" to "ઝ", "th" to "થ",
-        "dh" to "ધ", "ph" to "ફ", "bh" to "ભ", "sh" to "શ"
+    private val common = mapOf(
+        "kirti" to "કીર્તિ",
+        "kem" to "કેમ",
+        "chho" to "છો",
+        "chhe" to "છે",
+        "chhu" to "છું",
+        "hu" to "હું",
+        "tame" to "તમે",
+        "mane" to "મને",
+        "maru" to "મારું",
+        "મaru" to "મારું",
+        "gujarati" to "ગુજરાતી",
+        "gujarat" to "ગુજરાત",
+        "bharat" to "ભારત",
+        "aaje" to "આજે",
+        "kaale" to "કાલે",
+        "saras" to "સરસ",
+        "majama" to "મજામાં",
+        "maja" to "મજા",
+        "namaste" to "નમસ્તે",
+        "aabhar" to "આભાર",
+        "dhanyavaad" to "ધન્યવાદ",
+        "shukriya" to "શુક્રિયા",
+        "shree" to "શ્રી",
+        "sri" to "શ્રી",
+        "krishna" to "કૃષ્ણ",
+        "ram" to "રામ",
+        "jay" to "જય",
+        "ha" to "હા",
+        "na" to "ના",
+        "nahi" to "નહીં",
+        "haan" to "હા",
+        "pan" to "પણ",
+        "ane" to "અને",
+        "athva" to "અથવા",
+        "karvu" to "કરવું",
+        "karjo" to "કરજો",
+        "aavjo" to "આવજો",
+        "aavjo" to "આવજો"
     )
-    private val cons1 = mapOf(
-        'k' to "ક", 'q' to "ક", 'c' to "ક", 'g' to "ગ", 'j' to "જ", 'z' to "ઝ",
-        't' to "ત", 'd' to "દ", 'n' to "ન", 'p' to "પ", 'f' to "ફ", 'b' to "બ",
-        'm' to "મ", 'y' to "ય", 'r' to "ર", 'l' to "લ", 'v' to "વ", 'w' to "વ",
-        's' to "સ", 'h' to "હ", 'x' to "ક્ષ"
-    )
-    private val vowelSet = setOf("aa", "ee", "ii", "oo", "uu", "ai", "au", "a", "e", "i", "o", "u")
 
-    private val indep = mapOf(
-        "a" to "અ", "aa" to "આ", "i" to "ઇ", "ii" to "ઈ", "ee" to "ઈ", "u" to "ઉ", "uu" to "ઊ", "oo" to "ઊ",
-        "e" to "એ", "ai" to "ઐ", "o" to "ઓ", "au" to "ઔ"
+    private val vowels = linkedMapOf(
+        "aa" to "ા", "ee" to "ી", "ii" to "ી", "oo" to "ૂ",
+        "ai" to "ૈ", "au" to "ૌ", "a" to "", "i" to "િ",
+        "u" to "ુ", "e" to "ે", "o" to "ો"
     )
-    private val matra = mapOf(
-        "a" to "", "aa" to "ા", "i" to "િ", "ii" to "ી", "ee" to "ી", "u" to "ુ", "uu" to "ૂ", "oo" to "ૂ",
-        "e" to "ે", "ai" to "ૈ", "o" to "ો", "au" to "ૌ"
+    private val independentVowels = mapOf(
+        "aa" to "આ", "ee" to "ઈ", "ii" to "ઈ", "oo" to "ઊ",
+        "ai" to "ઐ", "au" to "ઔ", "a" to "અ", "i" to "ઇ",
+        "u" to "ઉ", "e" to "એ", "o" to "ઓ"
+    )
+    private val consonants = linkedMapOf(
+        "chh" to "છ", "sh" to "શ", "kh" to "ખ", "gh" to "ઘ",
+        "ch" to "ચ", "jh" to "ઝ", "th" to "થ", "dh" to "ધ",
+        "ph" to "ફ", "bh" to "ભ", "ng" to "ઙ", "ny" to "ઞ",
+        "k" to "ક", "g" to "ગ", "c" to "ક", "j" to "જ",
+        "T" to "ટ", "Th" to "ઠ", "D" to "ડ", "Dh" to "ઢ",
+        "N" to "ણ", "t" to "ત", "d" to "દ", "n" to "ન",
+        "p" to "પ", "f" to "ફ", "b" to "બ", "m" to "મ",
+        "y" to "ય", "r" to "ર", "l" to "લ", "L" to "ળ",
+        "v" to "વ", "w" to "વ", "s" to "સ", "h" to "હ",
+        "q" to "ક", "x" to "ક્ષ"
     )
 
-    private val gemRoots = setOf("k", "g", "ch", "j", "t", "d", "p", "b", "m", "n", "l", "s", "th", "dh")
-    private val pairs = setOf("st", "sth", "sk", "sp", "kt", "tm", "dm", "hm")
+    fun convert(text: String): String {
+        if (text.isEmpty()) return text
+        val out = StringBuilder()
+        val word = StringBuilder()
+        fun flushWord() {
+            if (word.isNotEmpty()) {
+                val raw = word.toString()
+                out.append(common[raw.lowercase()] ?: transliterateWord(raw))
+                word.setLength(0)
+            }
+        }
+        for (ch in text) {
+            if (ch.isLetter() && ch.code < 128) {
+                word.append(ch)
+            } else {
+                flushWord()
+                out.append(ch)
+            }
+        }
+        flushWord()
+        return out.toString()
+    }
 
-    private fun tokenize(s: String): List<Tok> {
-        val out = ArrayList<Tok>()
+    private fun transliterateWord(word: String): String {
+        val out = StringBuilder()
         var i = 0
-        while (i < s.length) {
-            val c = s[i]
-            if (c !in 'a'..'z') {
-                out.add(Tok('X', c.toString(), c.toString()))
-                i++
+        var previousWasConsonant = false
+        while (i < word.length) {
+            val consonant = consonants.keys.firstOrNull { word.startsWith(it, i) }
+            if (consonant != null) {
+                if (previousWasConsonant) out.append(VIRAMA)
+                out.append(consonants.getValue(consonant))
+                i += consonant.length
+                val vowel = vowels.keys.firstOrNull { word.startsWith(it, i) }
+                if (vowel != null) {
+                    out.append(vowels.getValue(vowel))
+                    i += vowel.length
+                    previousWasConsonant = false
+                } else {
+                    previousWasConsonant = true
+                }
                 continue
             }
-            var done = false
-            for (len in 3 downTo 1) {
-                if (i + len > s.length) continue
-                val k = s.substring(i, i + len)
-                val cg = when (len) {
-                    3 -> cons3[k]
-                    2 -> cons2[k]
-                    else -> cons1[k[0]]
+            val vowel = vowels.keys.firstOrNull { word.startsWith(it, i) }
+            if (vowel != null) {
+                if (previousWasConsonant) {
+                    out.append(vowels.getValue(vowel))
+                } else {
+                    out.append(independentVowels[vowel])
                 }
-                if (cg != null) {
-                    out.add(Tok('C', k, cg))
-                    i += len
-                    done = true
-                    break
-                }
-                if (k in vowelSet) {
-                    out.add(Tok('V', k, k))
-                    i += len
-                    done = true
-                    break
-                }
+                i += vowel.length
+                previousWasConsonant = false
+                continue
             }
-            if (!done) {
-                out.add(Tok('X', c.toString(), c.toString()))
-                i++
-            }
+            // Unknown Latin sequences are preserved instead of silently discarded.
+            out.append(word[i])
+            i++
+            previousWasConsonant = false
         }
-        return out
+        return out.toString()
     }
 
-    private fun conjunct(prev: String, cur: String): Boolean {
-        if (prev == cur && prev in gemRoots) return true
-        if ((cur == "r" || cur == "y") && prev != "h" && prev != "r" && prev != "y") return true
-        return (prev + cur) in pairs
-    }
-
-    fun convert(buf: String): String {
-        val t = tokenize(buf.lowercase())
-        val sb = StringBuilder()
-        var open = false          // last consonant still waiting for its vowel
-        var prev = ""
-        var afterVowel = false
-        for ((i, tk) in t.withIndex()) {
-            val isLast = i == t.size - 1
-            when (tk.kind) {
-                'V' -> {
-                    if (open) {
-                        var key = tk.roman
-                        if (isLast && key == "a") key = "aa"
-                        else if (isLast && key == "i") key = "ii"
-                        sb.append(matra[key] ?: "")
-                        open = false
-                    } else {
-                        sb.append(indep[tk.roman] ?: "")
-                    }
-                    afterVowel = true
-                }
-                'C' -> {
-                    val next = if (i + 1 < t.size && t[i + 1].kind == 'C') t[i + 1].roman else null
-                    val nasal = !open && afterVowel && next != null &&
-                            ((tk.roman == "n" && next != "n" && next != "y" && next != "h") ||
-                                    (tk.roman == "m" && (next[0] == 'p' || next[0] == 'b')))
-                    if (nasal) {
-                        sb.append('ં')
-                        open = false
-                        afterVowel = false
-                    } else {
-                        if (open && conjunct(prev, tk.roman)) sb.append('્')
-                        sb.append(tk.guj)
-                        open = true
-                        prev = tk.roman
-                        afterVowel = false
-                    }
-                }
-                else -> {
-                    sb.append(tk.guj)
-                    open = false
-                    afterVowel = false
-                }
-            }
-        }
-        return sb.toString()
-    }
-
-    /** Other spellings to offer in the suggestion bar. */
-    fun variants(g: String): List<String> {
-        val out = LinkedHashSet<String>()
-        if (g.isNotEmpty() && g.last() in "ાિીુૂેૈોૌ") out.add(g + "ં")
-        if ('ન' in g) out.add(g.replace('ન', 'ણ'))
-        if ('લ' in g) out.add(g.replace('લ', 'ળ'))
-        if (g.any { it in "તથદધ" }) {
-            out.add(g.map { when (it) { 'ત' -> 'ટ'; 'થ' -> 'ઠ'; 'દ' -> 'ડ'; 'ધ' -> 'ઢ'; else -> it } }.joinToString(""))
-        }
-        if (g.any { it == 'િ' || it == 'ુ' }) {
-            out.add(g.map { when (it) { 'િ' -> 'ી'; 'ુ' -> 'ૂ'; else -> it } }.joinToString(""))
-        }
-        out.remove(g)
-        return out.toList()
-    }
+    fun variants(gujarati: String): List<String> = listOf(gujarati)
 }
