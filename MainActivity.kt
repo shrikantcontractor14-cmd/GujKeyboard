@@ -289,6 +289,49 @@ class MainActivity : Activity() {
             }
         })
 
+        // ---- English grammar words ----
+        layout.addView(heading("અંગ્રેજી ગ્રામર શબ્દો"))
+        layout.addView(note(
+            "અંગ્રેજી ટાઇપ કરતાં શબ્દના બધા રૂપ સજેશનમાં આવે છે (go → goes, going, went, gone) અને I/he/they પછી સાચો શબ્દ સૂચવાય છે. " +
+                    "તમારા પોતાના ઉમેરવા દરેક લાઇનમાં આ રીતે લખો:  શબ્દ = રૂપ1, રૂપ2, રૂપ3"
+        ))
+        val grammarBox = EditText(this).apply {
+            setText(AppPrefs.grammarText(this@MainActivity))
+            hint = "teach = teaches, taught, teaching\nchild = children"
+            minLines = 3
+            gravity = Gravity.TOP
+            textSize = 16f
+        }
+        layout.addView(grammarBox)
+        layout.addView(Button(this).apply {
+            text = "ગ્રામર શબ્દો સેવ કરો"
+            setOnClickListener {
+                AppPrefs.setGrammarText(this@MainActivity, grammarBox.text.toString())
+                toast("સેવ થયું ✓")
+            }
+        })
+
+        // ---- Gujarati proverbs ----
+        layout.addView(heading("ગુજરાતી કહેવતો"))
+        layout.addView(note(
+            "કહેવતનો શરૂઆતનો ભાગ ટાઇપ કરો એટલે આખી કહેવત સજેશનમાં આવે છે. અહીં દરેક લાઇનમાં એક નવી કહેવત ઉમેરો."
+        ))
+        val proverbBox = EditText(this).apply {
+            setText(AppPrefs.proverbsText(this@MainActivity))
+            hint = "ઉતાવળે આંબા ન પાકે"
+            minLines = 3
+            gravity = Gravity.TOP
+            textSize = 16f
+        }
+        layout.addView(proverbBox)
+        layout.addView(Button(this).apply {
+            text = "કહેવતો સેવ કરો"
+            setOnClickListener {
+                AppPrefs.setProverbsText(this@MainActivity, proverbBox.text.toString())
+                toast("સેવ થયું ✓")
+            }
+        })
+
         // ---- Dictionary ----
         layout.addView(heading("મારો શબ્દકોશ"))
         layout.addView(note(
@@ -369,6 +412,14 @@ object AppPrefs {
     fun setSpecialWords(ctx: Context, text: String) {
         sp(ctx).edit().putString("special_words", text).apply()
     }
+
+    // Your own English grammar words (one per line:  word = form1, form2)
+    fun grammarText(ctx: Context): String = sp(ctx).getString("grammar_words", "") ?: ""
+    fun setGrammarText(ctx: Context, text: String) { sp(ctx).edit().putString("grammar_words", text).apply() }
+
+    // Your own Gujarati proverbs (one per line)
+    fun proverbsText(ctx: Context): String = sp(ctx).getString("proverbs", "") ?: ""
+    fun setProverbsText(ctx: Context, text: String) { sp(ctx).edit().putString("proverbs", text).apply() }
 
     // Mic language: 0 = auto (detect from voice), 1 = Gujarati, 2 = English
     fun micLang(ctx: Context): Int = sp(ctx).getInt("mic_lang", 0)

@@ -361,10 +361,9 @@ class KeyboardService : InputMethodService() {
 
         clipBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER
             visibility = View.GONE
-            background = bg(Color.parseColor("#FEF3C7"), 12)
-            setPadding(dp(10), dp(6), dp(8), dp(6))
+            setPadding(dp(4), dp(2), dp(4), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -802,38 +801,24 @@ class KeyboardService : InputMethodService() {
         if (text == lastClipHandled) return
         clipText = text
         clipBar.removeAllViews()
-        val preview = text.replace(Regex("\\s+"), " ").trim().let { if (it.length > 70) it.take(70) + "…" else it }
-        clipBar.addView(TextView(this).apply {
-            this.text = "📋  $preview"
-            textSize = 14f
-            setTextColor(Color.parseColor("#78350F"))
-            setSingleLine(true)
-            ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
+        // small orange oval pop-up with only the word "પેસ્ટ"
         clipBar.addView(TextView(this).apply {
             this.text = "પેસ્ટ"
-            textSize = 14f
+            textSize = 15f
             setTextColor(Color.WHITE)
-            background = bg(Color.parseColor("#D97706"), 16)
-            setPadding(dp(16), dp(7), dp(16), dp(7))
+            gravity = Gravity.CENTER
+            elevation = dp(4).toFloat()
+            background = bg(Color.parseColor("#F97316"), 20)
+            setPadding(dp(22), dp(7), dp(22), dp(7))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(6), 0, 0, 0) }
+            )
             setOnClickListener { pasteClip() }
         })
-        clipBar.addView(TextView(this).apply {
-            this.text = "✕"
-            textSize = 16f
-            setTextColor(Color.parseColor("#78350F"))
-            setPadding(dp(12), dp(6), dp(8), dp(6))
-            setOnClickListener { buzz(); hideClipBar() }
-        })
-        clipBar.setOnClickListener { pasteClip() }
         clipBar.visibility = View.VISIBLE
         handler.removeCallbacks(hideClipTask)
-        handler.postDelayed(hideClipTask, 20_000L)
+        handler.postDelayed(hideClipTask, 10_000L)
     }
 
     private fun pasteClip() {

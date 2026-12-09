@@ -214,6 +214,8 @@ object Suggest {
             // 3) nothing typed yet: next words you usually write, then your special words
             if (prev != null) {
                 for (w in nextWords(prev)) out.add(SuggestItem(w, 0, "$w "))
+                // English grammar: the word that normally comes next (he -> is, was, has ...)
+                for (w in EnglishGrammar.next(prev)) out.add(SuggestItem(w, 0, "$w "))
             }
             for (sp in specials) {
                 if (isGlue(sp)) {
@@ -228,6 +230,8 @@ object Suggest {
             // 4) completions of the word being typed
             val low = token.lowercase()
             val cands = LinkedHashMap<String, Int>()
+            // English grammar: other forms of the word (go -> goes, going, went, gone) or its completion
+            for (w in EnglishGrammar.related(ctx, low)) cands.putIfAbsent(w, 50_000)
             for (sp in specials) {
                 if (!isGlue(sp) && sp.startsWith(token, ignoreCase = true) && !sp.equals(token, ignoreCase = true)) {
                     cands[sp] = 1_000_000
@@ -248,6 +252,13 @@ object Suggest {
             for (e in ranked) {
                 val shown = matchCase(token, e.key)
                 out.add(SuggestItem(shown, token.length, "$shown "))
+            }
+            // Famous Gujarati proverbs (કહેવતો)
+            if (GujRoman.hasGujarati(token)) {
+                for ((p, del) in GujaratiProverbs.match(ctx, before)) {
+                    val shown = if (p.length > 26) p.take(26) + "…" else p
+                    out.add(SuggestItem(shown, del, "$p "))
+                }
             }
             // handy for e-mail / website typing: @gmail.com, .com ...
             if (token.all { it.code < 128 }) {
