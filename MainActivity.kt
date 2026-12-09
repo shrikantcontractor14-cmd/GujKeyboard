@@ -101,6 +101,33 @@ class MainActivity : Activity() {
             textSize = 18f
         })
 
+        // ---- Gujarati script ----
+        layout.addView(heading("ગુજરાતી કયા અક્ષરમાં લખાય"))
+        layout.addView(note(
+            "૧) ગુજરાતી લિપિ: \"કેમ છો\"\n" +
+                    "૨) English અક્ષરમાં ગુજરાતી: \"kem chho\"\n" +
+                    "બોલીને લખતી વખતે (માઇક) આ પસંદગી લાગુ પડે છે, અને સજેશન પણ એ જ અક્ષરમાં આવે છે. " +
+                    "કીબોર્ડની ઉપરની પટ્ટીમાં \"ગુ / Abc\" બટનથી પણ બદલી શકાય."
+        ))
+        layout.addView(
+            spinner(
+                listOf("ગુજરાતી લિપિ (કેમ છો)", "English અક્ષરમાં ગુજરાતી (kem chho)"),
+                AppPrefs.gujScript(this)
+            ) { AppPrefs.setGujScript(this@MainActivity, it) }
+        )
+
+        // ---- Clipboard paste pop-up ----
+        layout.addView(heading("કોપી કરેલું પેસ્ટ"))
+        layout.addView(note(
+            "કંઈ કોપી કરો પછી કીબોર્ડની ઉપર નાનું પોપ-અપ આવશે, એમાં \"પેસ્ટ\" દબાવતાં લખાણ સીધું લખાઈ જશે. " +
+                    "પાસવર્ડ ફીલ્ડમાં અને ખાનગી (sensitive) કોપીમાં પોપ-અપ આવતું નથી."
+        ))
+        layout.addView(CheckBox(this).apply {
+            text = "કોપી કરેલા લખાણનું પેસ્ટ પોપ-અપ બતાવો"
+            isChecked = AppPrefs.clipPopup(this@MainActivity)
+            setOnCheckedChangeListener { _, on -> AppPrefs.setClipPopup(this@MainActivity, on) }
+        })
+
         // ---- Key vibration ----
         layout.addView(heading("કી દબાવતાં વાઇબ્રેશન"))
         val vibSpinner = Spinner(this).apply {
@@ -350,6 +377,19 @@ object AppPrefs {
         sp(ctx).edit().putInt("dialect_region", v).apply()
     }
 
+    // Gujarati output script: 0 = Gujarati script (default), 1 = Roman (Gujarati written in English letters)
+    fun gujScript(ctx: Context): Int = sp(ctx).getInt("guj_script", 0)
+    fun setGujScript(ctx: Context, v: Int) {
+        sp(ctx).edit().putInt("guj_script", v).apply()
+    }
+    fun isRoman(ctx: Context) = gujScript(ctx) == 1
+
+    // Pop-up with a Paste button after you copy something
+    fun clipPopup(ctx: Context) = sp(ctx).getBoolean("clip_popup", true)
+    fun setClipPopup(ctx: Context, on: Boolean) {
+        sp(ctx).edit().putBoolean("clip_popup", on).apply()
+    }
+
     // 0 = off, 1 = light, 2 = medium (default), 3 = strong
     fun vibrateLevel(ctx: Context): Int = sp(ctx).getInt("vibrate_level", 2)
     fun setVibrateLevel(ctx: Context, level: Int) {
@@ -504,6 +544,17 @@ object VoicePrompt {
                     "If Gujarati is spoken, the clean text MUST be in Gujarati script even when many English words are mixed in."
         }
 
+        val scriptRule = if (AppPrefs.isRoman(ctx)) {
+            "SCRIPT SETTING: ROMAN. The user wants Gujarati written in English (Roman) letters, the way people type Gujarati in WhatsApp. " +
+                    "Write EVERY Gujarati and Hindi word in BOTH \"clean\" and \"raw\" using English letters only, never Gujarati or Devanagari script. " +
+                    "Examples: 'કેમ છો?' -> 'Kem chho?'; 'આજે meeting છે' -> 'Aaje meeting chhe'; 'મને WhatsApp કરજે' -> 'Mane WhatsApp karje'; " +
+                    "'હું કાલે આવીશ' -> 'Hu kaale aavish'. Use simple phonetic spelling that Gujaratis use in chats (aa for long a, chh for છ, " +
+                    "kh gh ch jh th dh bh as usual), no accents or special symbols. English words keep their normal English spelling. " +
+                    "This SCRIPT SETTING overrides every rule below that mentions Gujarati script or Devanagari. " +
+                    "The \"language\" field still tells the language actually spoken. Entries of the personal vocabulary are in Gujarati script: " +
+                    "use the same words but write them in English letters.\n\n"
+        } else ""
+
         val dict = UserDict.load(ctx).trim().take(1500)
         val dictPart = if (dict.isEmpty()) "" else
             "\n\nPERSONAL VOCABULARY (always use exactly these spellings; 'a = b' means write b whenever you hear something like a; " +
@@ -519,7 +570,7 @@ object VoicePrompt {
                 "- clean: the text the speaker MEANT to write.\n" +
                 "- uncertain: up to 5 words or names that appear in clean and that you are not sure you heard or spelled correctly " +
                 "(unclear audio, rare dialect words, names). Use an empty array when you are confident.\n\n" +
-                langSetting + "\n" + home + "\n\n" +
+                langSetting + "\n" + home + "\n\n" + scriptRule +
                 "RULES FOR clean\n" +
                 "1. Write every word in the language it was spoken. Gujarati speech -> Gujarati script. English speech -> English letters with normal capitalisation. " +
                 "Hindi speech -> Devanagari. Never translate from one language to another.\n" +

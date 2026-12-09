@@ -43,6 +43,11 @@ object Suggest {
                     "આવો જાઓ કહો જુઓ રહ્યો રહ્યા રહી ગયો ગયા ગઈ આવ્યો આવ્યા આવી"
             ).split(" ").filter { it.isNotBlank() }
 
+    // The same starter words written in English letters (used when Gujarati is set to English letters)
+    private val builtInRoman: List<String> by lazy {
+        builtIn.filter { GujRoman.hasGujarati(it) }.map { GujRoman.convert(it) }.distinct()
+    }
+
     private var loaded = false
     private val uni = HashMap<String, Int>()
     private val bi = HashMap<String, Int>()
@@ -215,6 +220,11 @@ object Suggest {
             }
             for (w in builtIn) {
                 if (w.length > low.length && w.startsWith(low)) cands.putIfAbsent(w, 1)
+            }
+            if (AppPrefs.isRoman(ctx)) {
+                for (w in builtInRoman) {
+                    if (w.length > low.length && w.startsWith(low)) cands.putIfAbsent(w, 1)
+                }
             }
             val ranked = cands.entries.sortedByDescending { it.value }.take(6)
             for (e in ranked) {

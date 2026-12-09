@@ -1,6 +1,8 @@
 package com.example.gujkeyboard
 
 import android.Manifest
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -60,6 +62,15 @@ class KeyboardService : InputMethodService() {
     private val unmuteTask = Runnable { unmuteBeepNow() }
     private val refreshTask = Runnable { refreshSuggestions() }
     private lateinit var statusText: TextView
+    private lateinit var scriptChip: TextView
+
+    // Clipboard paste pop-up
+    private lateinit var clipBar: LinearLayout
+    private var clipMgr: ClipboardManager? = null
+    private var clipText = ""
+    private var lastClipHandled = ""   // text already pasted / dismissed: do not offer it again
+    private val hideClipTask = Runnable { hideClipBar() }
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { onClipChanged() }
 
     private var recognizer: SpeechRecognizer? = null
     private var listening = false      // recogniser is actively listening right now
@@ -146,6 +157,7 @@ class KeyboardService : InputMethodService() {
 
     private fun commit(text: String) {
         hideResultBar()
+        hideClipBar()
         val ic = currentInputConnection ?: return
         if (text.length == 1 && " .,!?;:".indexOf(text[0]) >= 0 && !isPasswordField()) {
             Suggest.learnLast(this, ic.getTextBeforeCursor(60, 0)?.toString() ?: "")
@@ -156,6 +168,7 @@ class KeyboardService : InputMethodService() {
 
     private fun deleteOne() {
         hideResultBar()
+        hideClipBar()
         sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
         scheduleRefresh()
     }
@@ -169,6 +182,12 @@ class KeyboardService : InputMethodService() {
         } else {
             sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
         }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        clipMgr = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipMgr?.addPrimaryClipChangedListener(clipListener)
     }
 
     // ---------- Build UI ----------
@@ -225,10 +244,43 @@ class KeyboardService : InputMethodService() {
         }
         updateMicLangChip()
 
+        // Gujarati output script: ગુ = Gujarati script, Abc = Gujarati in English letters
+        scriptChip = TextView(this).apply {
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, dp(6), 0) }
+            setOnClickListener {
+                buzz()
+                val roman = !AppPrefs.isRoman(this@KeyboardService)
+                AppPrefs.setGujScript(this@KeyboardService, if (roman) 1 else 0)
+                updateScriptChip()
+                setStatus(if (roman) "ગુજરાતી હવે English અક્ષરમાં (kem chho)" else "ગુજરાતી હવે ગુજરાતી લિપિમાં (કેમ છો)")
+                scheduleRefresh()
+            }
+        }
+        updateScriptChip()
+
         strip.addView(langPill)
         strip.addView(statusText)
+        strip.addView(scriptChip)
         strip.addView(micLangChip)
         strip.addView(micBtn)
+
+        clipBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = bg(Color.parseColor("#FEF3C7"), 12)
+            setPadding(dp(10), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(4), dp(2), dp(4), dp(2)) }
+        }
 
         resultBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -257,6 +309,7 @@ class KeyboardService : InputMethodService() {
         }
 
         root.addView(strip)
+        root.addView(clipBar)
         root.addView(suggestScroll)
         root.addView(resultBar)
         root.addView(keysArea)
@@ -544,8 +597,118 @@ class KeyboardService : InputMethodService() {
             else -> 22L
         }
         updateMicLangChip()
+        updateScriptChip()
+        hideClipBar(markHandled = false)
+        showClipIfFresh()
         scheduleRefresh()
     }
+
+    // ---------- Clipboard paste pop-up ----------
+    private fun readClip(): String? {
+        val cm = clipMgr ?: return null
+        return try {
+            val clip = cm.primaryClip ?: return null
+            if (clip.itemCount == 0) return null
+            // Do not show things the app marked as sensitive (passwords, OTP from password managers)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                clip.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true
+            ) return null
+            clip.getItemAt(0).coerceToText(this)?.toString()?.takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // Something was just copied while the keyboard is open
+    private fun onClipChanged() {
+        if (!isInputViewShown) return
+        val t = readClip() ?: return
+        showClip(t)
+    }
+
+    // Keyboard just opened: offer the text if it was copied in the last 2 minutes (Android 8+)
+    private fun showClipIfFresh() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val cm = clipMgr ?: return
+        try {
+            val clip = cm.primaryClip ?: return
+            val age = System.currentTimeMillis() - clip.description.timestamp
+            if (age < 0 || age > 120_000L) return
+        } catch (e: Exception) {
+            return
+        }
+        val t = readClip() ?: return
+        showClip(t)
+    }
+
+    private fun showClip(text: String) {
+        if (!::clipBar.isInitialized) return
+        if (!AppPrefs.clipPopup(this) || isPasswordField()) return
+        if (text == lastClipHandled) return
+        clipText = text
+        clipBar.removeAllViews()
+        val preview = text.replace(Regex("\\s+"), " ").trim().let { if (it.length > 70) it.take(70) + "…" else it }
+        clipBar.addView(TextView(this).apply {
+            this.text = "📋  $preview"
+            textSize = 14f
+            setTextColor(Color.parseColor("#78350F"))
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        clipBar.addView(TextView(this).apply {
+            this.text = "પેસ્ટ"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            background = bg(Color.parseColor("#D97706"), 16)
+            setPadding(dp(16), dp(7), dp(16), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(6), 0, 0, 0) }
+            setOnClickListener { pasteClip() }
+        })
+        clipBar.addView(TextView(this).apply {
+            this.text = "✕"
+            textSize = 16f
+            setTextColor(Color.parseColor("#78350F"))
+            setPadding(dp(12), dp(6), dp(8), dp(6))
+            setOnClickListener { buzz(); hideClipBar() }
+        })
+        clipBar.setOnClickListener { pasteClip() }
+        clipBar.visibility = View.VISIBLE
+        handler.removeCallbacks(hideClipTask)
+        handler.postDelayed(hideClipTask, 20_000L)
+    }
+
+    private fun pasteClip() {
+        val ic = currentInputConnection ?: return
+        if (clipText.isEmpty()) return
+        buzz()
+        ic.commitText(clipText, 1)
+        hideClipBar()
+        scheduleRefresh()
+    }
+
+    private fun hideClipBar(markHandled: Boolean = true) {
+        handler.removeCallbacks(hideClipTask)
+        if (!::clipBar.isInitialized) return
+        if (clipBar.visibility == View.VISIBLE && markHandled && clipText.isNotEmpty()) lastClipHandled = clipText
+        clipBar.visibility = View.GONE
+    }
+
+    // ---------- Gujarati script (Gujarati letters / English letters) ----------
+    private fun updateScriptChip() {
+        if (!::scriptChip.isInitialized) return
+        val roman = AppPrefs.isRoman(this)
+        scriptChip.text = if (roman) "Abc" else "ગુ"
+        scriptChip.setTextColor(if (roman) Color.WHITE else Color.parseColor("#334155"))
+        scriptChip.background = bg(Color.parseColor(if (roman) "#7C3AED" else "#E2E8F0"), 14)
+    }
+
+    /** In "English letters" mode, any Gujarati script in dictated text is written in English letters. */
+    private fun scriptOut(text: String): String =
+        if (AppPrefs.isRoman(this)) GujRoman.convert(text) else text
 
     // ---------- Emoji ----------
     private val emojiTabs = listOf("⭐", "😀", "👍", "❤️", "🪔", "🍔")
@@ -838,7 +1001,7 @@ class KeyboardService : InputMethodService() {
                 ?.trim()
                 .orEmpty()
             if (text.isNotEmpty()) {
-                val finalText = UserDict.apply(this@KeyboardService, LocalCleaner.clean(text))
+                val finalText = scriptOut(UserDict.apply(this@KeyboardService, LocalCleaner.clean(text)))
                 commit("$finalText ")
                 if (!isPasswordField()) Suggest.learnText(this@KeyboardService, finalText)
                 silentCycles = 0
@@ -900,6 +1063,7 @@ class KeyboardService : InputMethodService() {
             return
         }
         hideResultBar()
+        hideClipBar()
         val file = File(cacheDir, "voice_" + System.currentTimeMillis() + ".aac")
         try {
             val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
@@ -996,8 +1160,8 @@ class KeyboardService : InputMethodService() {
             setStatus(err)
             return
         }
-        val raw = res.raw.trim()
-        val clean = UserDict.apply(this, res.clean.trim())
+        val raw = scriptOut(res.raw.trim())
+        val clean = scriptOut(UserDict.apply(this, res.clean.trim()))
         if (clean.isEmpty()) {
             setStatus("કંઈ સંભળાયું નહીં, ફરી બોલો")
             return
@@ -1025,6 +1189,7 @@ class KeyboardService : InputMethodService() {
 
     // If you speak Gujarati on the English keyboard (or the opposite), switch the keyboard to match.
     private fun autoSwitchLanguage(language: String, clean: String) {
+        if (AppPrefs.isRoman(this)) return   // English-letters mode: stay on the English keys
         if (clean.trim().split(Regex("\\s+")).size < 2) return
         if (language == "gu" && isEnglish()) {
             page = Page.GU_MAIN
@@ -1197,6 +1362,8 @@ class KeyboardService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        clipMgr?.removePrimaryClipChangedListener(clipListener)
+        handler.removeCallbacks(hideClipTask)
         continuous = false
         handler.removeCallbacks(restartTask)
         recognizer?.destroy()
@@ -1215,6 +1382,7 @@ class KeyboardService : InputMethodService() {
         listening = false
         if (smartRecording) finishSmartRecording(false)
         hideResultBar()
+        hideClipBar(markHandled = false)
         updateMicUi()
         unmuteBeepNow()
         Suggest.save(this)
