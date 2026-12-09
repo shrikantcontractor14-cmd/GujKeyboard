@@ -1,11 +1,16 @@
 package com.example.gujkeyboard
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +25,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.io.File
 
 class KeyboardService : InputMethodService() {
 
@@ -79,9 +85,14 @@ class KeyboardService : InputMethodService() {
     // ---------- Helpers ----------
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun bg(color: Int): GradientDrawable = GradientDrawable().apply {
+    private fun bg(color: Int, radius: Int = 8): GradientDrawable = GradientDrawable().apply {
         setColor(color)
-        cornerRadius = dp(8).toFloat()
+        cornerRadius = dp(radius).toFloat()
+    }
+
+    private fun ovalBg(color: Int): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
     }
 
     private fun makeKey(
@@ -114,10 +125,12 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun commit(text: String) {
+        hideResultBar()
         currentInputConnection?.commitText(text, 1)
     }
 
     private fun deleteOne() {
+        hideResultBar()
         sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
     }
 
@@ -169,8 +182,8 @@ class KeyboardService : InputMethodService() {
             text = "🎤"
             textSize = 20f
             gravity = Gravity.CENTER
-            background = bg(Color.parseColor("#FEE2E2"))
-            layoutParams = LinearLayout.LayoutParams(dp(52), dp(38))
+            background = ovalBg(Color.parseColor("#2563EB"))
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
             setOnClickListener { onMicTapped() }
         }
 
@@ -178,9 +191,22 @@ class KeyboardService : InputMethodService() {
         strip.addView(statusText)
         strip.addView(micBtn)
 
+        resultBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = bg(Color.parseColor("#E0F2FE"), 12)
+            setPadding(dp(10), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(4), dp(2), dp(4), dp(4)) }
+        }
+
         keysArea = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         root.addView(strip)
+        root.addView(resultBar)
         root.addView(keysArea)
 
         render()
@@ -312,10 +338,10 @@ class KeyboardService : InputMethodService() {
     // ---------- Voice (continuous dictation + personal dictionary) ----------
     private fun updateMicUi() {
         if (!::micBtn.isInitialized) return
-        val on = continuous
+        val on = continuous || smartRecording
         micBtn.text = if (on) "⏹" else "🎤"
-        micBtn.setTextColor(if (on) Color.WHITE else Color.BLACK)
-        micBtn.background = bg(Color.parseColor(if (on) "#EF4444" else "#FEE2E2"))
+        micBtn.setTextColor(Color.WHITE)
+        micBtn.background = ovalBg(Color.parseColor(if (on) "#EF4444" else "#2563EB"))
     }
 
     private fun setStatus(msg: String) {
@@ -323,6 +349,18 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun onMicTapped() {
+        if (smartRecording) {
+            finishSmartRecording(true)
+            return
+        }
+        if (continuous) {
+            stopDictation()
+            return
+        }
+        if (AppPrefs.apiKey(this).isNotEmpty()) startSmartRecording() else onBasicMicTapped()
+    }
+
+    private fun onBasicMicTapped() {
         if (continuous) {
             stopDictation()
             return
@@ -446,7 +484,7 @@ class KeyboardService : InputMethodService() {
                 ?.trim()
                 .orEmpty()
             if (text.isNotEmpty()) {
-                commit(UserDict.apply(this@KeyboardService, text) + " ")
+                commit(UserDict.apply(this@KeyboardService, LocalCleaner.clean(text)) + " ")
                 silentCycles = 0
                 setStatus("")
             } else {
@@ -465,11 +503,336 @@ class KeyboardService : InputMethodService() {
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
+    // ---------- Smart mic (Gemini): record -> send -> clean text ----------
+    private var smartRecorder: MediaRecorder? = null
+    private var smartFile: File? = null
+    private var smartRecording = false
+    private var smartStart = 0L
+    private var waveView: WaveView? = null
+    private var timerText: TextView? = null
+
+    private var lastRaw = ""
+    private var lastClean = ""
+    private var lastInserted = ""
+
+    private lateinit var resultBar: LinearLayout
+
+    private val pollTask = object : Runnable {
+        override fun run() {
+            val rec = smartRecorder
+            if (!smartRecording || rec == null) return
+            val amp = try { rec.maxAmplitude } catch (e: Exception) { 0 }
+            val lv = Math.sqrt((amp / 16000.0).coerceIn(0.0, 1.0)).toFloat()
+            waveView?.push(lv)
+            val sec = ((System.currentTimeMillis() - smartStart) / 1000).toInt()
+            timerText?.text = String.format("%d:%02d", sec / 60, sec % 60)
+            handler.postDelayed(this, 70)
+        }
+    }
+
+    private fun hasMicPermission() =
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    @Suppress("DEPRECATION")
+    private fun startSmartRecording() {
+        if (!hasMicPermission()) {
+            setStatus("માઇકની પરવાનગી આપો, પછી ફરી મિક દબાવો")
+            startActivity(
+                Intent(this, PermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            return
+        }
+        hideResultBar()
+        val file = File(cacheDir, "voice_" + System.currentTimeMillis() + ".aac")
+        try {
+            val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
+            rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+            rec.setOutputFormat(MediaRecorder.OutputFormat.AAC_ADTS)
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            rec.setAudioSamplingRate(16000)
+            rec.setAudioEncodingBitRate(48000)
+            rec.setAudioChannels(1)
+            rec.setMaxDuration(180000)
+            rec.setOutputFile(file.absolutePath)
+            rec.setOnInfoListener { _, what, _ ->
+                if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
+                    finishSmartRecording(true)
+                }
+            }
+            rec.prepare()
+            rec.start()
+            smartRecorder = rec
+            smartFile = file
+            smartRecording = true
+            smartStart = System.currentTimeMillis()
+            setStatus("")
+            updateMicUi()
+            showVoicePanel()
+            handler.post(pollTask)
+        } catch (e: Exception) {
+            releaseRecorder()
+            file.delete()
+            setStatus("રેકોર્ડિંગ શરૂ ન થયું")
+        }
+    }
+
+    private fun releaseRecorder() {
+        handler.removeCallbacks(pollTask)
+        try { smartRecorder?.stop() } catch (e: Exception) { }
+        try { smartRecorder?.release() } catch (e: Exception) { }
+        smartRecorder = null
+        smartRecording = false
+        smartFile?.delete()
+        smartFile = null
+    }
+
+    private fun finishSmartRecording(send: Boolean) {
+        if (!smartRecording) return
+        val rec = smartRecorder
+        val file = smartFile
+        val durationMs = System.currentTimeMillis() - smartStart
+        var ok = true
+        handler.removeCallbacks(pollTask)
+        try { rec?.stop() } catch (e: Exception) { ok = false }
+        try { rec?.release() } catch (e: Exception) { }
+        smartRecorder = null
+        smartFile = null
+        smartRecording = false
+        updateMicUi()
+        render()
+        if (file == null) return
+        if (!send) {
+            file.delete()
+            setStatus("")
+            return
+        }
+        if (!ok || durationMs < 700 || file.length() < 1500) {
+            file.delete()
+            setStatus("બહુ ટૂંકું રેકોર્ડિંગ, ફરી બોલો")
+            return
+        }
+        sendToGemini(file)
+    }
+
+    private fun sendToGemini(file: File) {
+        val key = AppPrefs.apiKey(this)
+        val model = AppPrefs.model(this)
+        val prompt = VoicePrompt.build(this, isEnglish())
+        setStatus("⏳ પ્રોસેસ થાય છે…")
+        Thread {
+            val result: VoiceResult = try {
+                GeminiClient.transcribe(key, model, file.readBytes(), "audio/aac", prompt)
+            } catch (e: Exception) {
+                VoiceResult("", "", "", GeminiClient.networkMessage(e))
+            } finally {
+                file.delete()
+            }
+            handler.post { onSmartResult(result) }
+        }.start()
+    }
+
+    private fun onSmartResult(res: VoiceResult) {
+        val err = res.error
+        if (err != null) {
+            setStatus(err)
+            return
+        }
+        val raw = res.raw.trim()
+        val clean = UserDict.apply(this, res.clean.trim())
+        if (clean.isEmpty()) {
+            setStatus("કંઈ સંભળાયું નહીં, ફરી બોલો")
+            return
+        }
+        setStatus("")
+        lastRaw = raw
+        lastClean = clean
+        autoSwitchLanguage(res.language, clean)
+        val lang = res.language
+        if (AppPrefs.autoInsert(this)) {
+            insertVoice(clean)
+            showInsertedBar(lang, false)
+        } else {
+            showResultBar(
+                clean,
+                listOf(
+                    act("✓ લખો") { insertVoice(lastClean); showInsertedBar(lang, false) },
+                    act("મૂળ") { insertVoice(lastRaw); showInsertedBar(lang, true) },
+                    act("✕") { hideResultBar() }
+                )
+            )
+        }
+    }
+
+    // If you speak Gujarati on the English keyboard (or the opposite), switch the keyboard to match.
+    private fun autoSwitchLanguage(language: String, clean: String) {
+        if (clean.trim().split(Regex("\\s+")).size < 3) return
+        if (language == "gu" && isEnglish()) {
+            page = Page.GU_MAIN
+            shiftState = Shift.OFF
+            render()
+        } else if (language == "en" && !isEnglish()) {
+            page = Page.EN
+            shiftState = Shift.OFF
+            render()
+        }
+    }
+
+    private fun langLabel(language: String): String = when (language) {
+        "gu" -> "ગુજરાતી"
+        "en" -> "English"
+        "hi" -> "हिन्दी"
+        "mixed" -> "ગુજરાતી + English"
+        else -> "ઓળખાયું"
+    }
+
+    private fun insertVoice(text: String) {
+        val ic = currentInputConnection ?: return
+        val t = "$text "
+        ic.commitText(t, 1)
+        lastInserted = t
+    }
+
+    // Replace the text we inserted last (only if the cursor is still right after it)
+    private fun replaceLast(newText: String): Boolean {
+        val ic = currentInputConnection ?: return false
+        val len = lastInserted.length
+        if (len == 0) return false
+        val before = ic.getTextBeforeCursor(len, 0)?.toString()
+        if (before != lastInserted) {
+            setStatus("હવે બદલી શકાય નહીં")
+            hideResultBar()
+            return false
+        }
+        ic.beginBatchEdit()
+        ic.deleteSurroundingText(len, 0)
+        val t = if (newText.isEmpty()) "" else "$newText "
+        if (t.isNotEmpty()) ic.commitText(t, 1)
+        ic.endBatchEdit()
+        lastInserted = t
+        return true
+    }
+
+    private fun act(label: String, f: () -> Unit): Pair<String, () -> Unit> = Pair(label, f)
+
+    private fun showInsertedBar(language: String, isRaw: Boolean) {
+        val msg = if (isRaw) "મૂળ લખાણ મૂક્યું" else "✓ " + langLabel(language)
+        val actions = ArrayList<Pair<String, () -> Unit>>()
+        if (isRaw) {
+            actions.add(act("✨ સાફ") { if (replaceLast(lastClean)) showInsertedBar(language, false) })
+        } else {
+            actions.add(act("↩ મૂળ") { if (replaceLast(lastRaw)) showInsertedBar(language, true) })
+        }
+        actions.add(act("✕ કાઢો") { if (replaceLast("")) hideResultBar() })
+        showResultBar(msg, actions)
+    }
+
+    private fun hideResultBar() {
+        if (::resultBar.isInitialized) resultBar.visibility = View.GONE
+    }
+
+    private fun showResultBar(message: String, actions: List<Pair<String, () -> Unit>>) {
+        if (!::resultBar.isInitialized) return
+        resultBar.removeAllViews()
+        resultBar.addView(TextView(this).apply {
+            text = message
+            textSize = 13f
+            setTextColor(Color.parseColor("#0F172A"))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        for ((label, action) in actions) {
+            resultBar.addView(TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTextColor(Color.WHITE)
+                background = bg(Color.parseColor("#2563EB"), 16)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(dp(6), 0, 0, 0) }
+                setOnClickListener { action() }
+            })
+        }
+        resultBar.visibility = View.VISIBLE
+    }
+
+    private fun circleButton(label: String, sizeDp: Int, colorHex: String, startMarginDp: Int = 0, onTap: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = (sizeDp / 3).toFloat()
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = ovalBg(Color.parseColor(colorHex))
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply {
+                setMargins(dp(startMarginDp), 0, 0, 0)
+            }
+            setOnClickListener { onTap() }
+        }
+    }
+
+    // Full-width recording panel: timer + live level bars + cancel / done
+    private fun showVoicePanel() {
+        keysArea.removeAllViews()
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = bg(Color.parseColor("#0F172A"), 20)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            minimumHeight = dp(250)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(4), dp(2), dp(4), dp(2)) }
+        }
+        panel.addView(TextView(this).apply {
+            text = "🎙 બોલો… ગુજરાતી, English કે મિશ્ર"
+            textSize = 14f
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+        })
+        val timer = TextView(this).apply {
+            text = "0:00"
+            textSize = 30f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+        timerText = timer
+        panel.addView(timer)
+
+        val wave = WaveView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(56)
+            ).apply { setMargins(0, dp(6), 0, dp(10)) }
+        }
+        waveView = wave
+        panel.addView(wave)
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        row.addView(circleButton("✕", 52, "#334155") { finishSmartRecording(false) })
+        row.addView(circleButton("✓", 72, "#22C55E", 28) { finishSmartRecording(true) })
+        panel.addView(row)
+
+        panel.addView(TextView(this).apply {
+            text = "પૂરું થાય ત્યારે ✓ દબાવો  •  રદ કરવા ✕"
+            textSize = 12f
+            setTextColor(Color.parseColor("#64748B"))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, 0)
+        })
+        keysArea.addView(panel)
+    }
+
     override fun onDestroy() {
         continuous = false
         handler.removeCallbacks(restartTask)
         recognizer?.destroy()
         recognizer = null
+        releaseRecorder()
         super.onDestroy()
     }
 
@@ -479,9 +842,43 @@ class KeyboardService : InputMethodService() {
         handler.removeCallbacks(restartTask)
         recognizer?.cancel()
         listening = false
+        if (smartRecording) finishSmartRecording(false)
+        hideResultBar()
         updateMicUi()
         setStatus("")
         repeatTask?.let { handler.removeCallbacks(it) }
         repeatTask = null
+    }
+}
+
+
+/** Simple animated level bars shown while recording. */
+private class WaveView(ctx: Context) : View(ctx) {
+    private val levels = FloatArray(32)
+    private var idx = 0
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#38BDF8")
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    fun push(v: Float) {
+        levels[idx % levels.size] = v
+        idx++
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val n = levels.size
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val slot = w / n
+        paint.strokeWidth = slot * 0.5f
+        for (i in 0 until n) {
+            val lv = levels[(idx + i) % n]
+            val barH = h * 0.12f + h * 0.88f * lv
+            val x = slot * i + slot / 2f
+            canvas.drawLine(x, h / 2f - barH / 2f, x, h / 2f + barH / 2f, paint)
+        }
     }
 }
