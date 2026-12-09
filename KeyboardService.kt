@@ -50,6 +50,7 @@ class KeyboardService : InputMethodService() {
     private lateinit var keysArea: LinearLayout
     private lateinit var langPill: TextView
     private lateinit var micBtn: MicButton
+    private lateinit var micLangChip: TextView
     private lateinit var statusText: TextView
 
     private var recognizer: SpeechRecognizer? = null
@@ -194,8 +195,25 @@ class KeyboardService : InputMethodService() {
             setOnClickListener { onMicTapped() }
         }
 
+        micLangChip = TextView(this).apply {
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, dp(8), 0) }
+            setOnClickListener {
+                buzz()
+                AppPrefs.setMicLang(this@KeyboardService, (AppPrefs.micLang(this@KeyboardService) + 1) % 3)
+                updateMicLangChip()
+            }
+        }
+        updateMicLangChip()
+
         strip.addView(langPill)
         strip.addView(statusText)
+        strip.addView(micLangChip)
         strip.addView(micBtn)
 
         resultBar = LinearLayout(this).apply {
@@ -384,6 +402,7 @@ class KeyboardService : InputMethodService() {
             3 -> 38L
             else -> 22L
         }
+        updateMicLangChip()
     }
 
     // ---------- Emoji ----------
@@ -514,6 +533,19 @@ class KeyboardService : InputMethodService() {
     }
 
     // ---------- Voice (continuous dictation + personal dictionary) ----------
+    // Small chip next to the mic: ઑટો -> ગુજરાતી -> English (language of your VOICE, independent of the keys)
+    private fun updateMicLangChip() {
+        if (!::micLangChip.isInitialized) return
+        val lang = AppPrefs.micLang(this)
+        micLangChip.text = when (lang) {
+            1 -> "ગુજરાતી"
+            2 -> "English"
+            else -> "ઑટો"
+        }
+        micLangChip.setTextColor(if (lang == 0) Color.parseColor("#334155") else Color.WHITE)
+        micLangChip.background = bg(Color.parseColor(if (lang == 0) "#E2E8F0" else "#059669"), 14)
+    }
+
     private fun updateMicUi() {
         if (!::micBtn.isInitialized) return
         micBtn.recording = continuous || smartRecording
@@ -574,7 +606,7 @@ class KeyboardService : InputMethodService() {
         r.setRecognitionListener(listener)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (isEnglish()) "en-IN" else "gu-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (AppPrefs.micLang(this@KeyboardService) == 2) "en-IN" else "gu-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             // Ask the recogniser to wait longer during pauses (some phones ignore these)
@@ -689,6 +721,7 @@ class KeyboardService : InputMethodService() {
     private var lastRaw = ""
     private var lastClean = ""
     private var lastInserted = ""
+    private var lastUncertain = ""
 
     private lateinit var resultBar: LinearLayout
 
@@ -792,7 +825,7 @@ class KeyboardService : InputMethodService() {
     private fun sendToGemini(file: File) {
         val key = AppPrefs.apiKey(this)
         val model = AppPrefs.model(this)
-        val prompt = VoicePrompt.build(this, isEnglish())
+        val prompt = VoicePrompt.build(this)
         setStatus("⏳ પ્રોસેસ થાય છે…")
         Thread {
             val result: VoiceResult = try {
@@ -821,6 +854,7 @@ class KeyboardService : InputMethodService() {
         setStatus("")
         lastRaw = raw
         lastClean = clean
+        lastUncertain = res.uncertain
         autoSwitchLanguage(res.language, clean)
         val lang = res.language
         if (AppPrefs.autoInsert(this)) {
@@ -828,7 +862,7 @@ class KeyboardService : InputMethodService() {
             showInsertedBar(lang, false)
         } else {
             showResultBar(
-                clean,
+                if (res.uncertain.isEmpty()) clean else clean + "\n⚠ ચકાસો: " + res.uncertain,
                 listOf(
                     act("✓ લખો") { insertVoice(lastClean); showInsertedBar(lang, false) },
                     act("મૂળ") { insertVoice(lastRaw); showInsertedBar(lang, true) },
@@ -840,7 +874,7 @@ class KeyboardService : InputMethodService() {
 
     // If you speak Gujarati on the English keyboard (or the opposite), switch the keyboard to match.
     private fun autoSwitchLanguage(language: String, clean: String) {
-        if (clean.trim().split(Regex("\\s+")).size < 3) return
+        if (clean.trim().split(Regex("\\s+")).size < 2) return
         if (language == "gu" && isEnglish()) {
             page = Page.GU_MAIN
             shiftState = Shift.OFF
@@ -890,7 +924,13 @@ class KeyboardService : InputMethodService() {
     private fun act(label: String, f: () -> Unit): Pair<String, () -> Unit> = Pair(label, f)
 
     private fun showInsertedBar(language: String, isRaw: Boolean) {
-        val msg = if (isRaw) "મૂળ લખાણ મૂક્યું" else "✓ " + langLabel(language)
+        val msg = if (isRaw) {
+            "મૂળ લખાણ મૂક્યું"
+        } else if (lastUncertain.isEmpty()) {
+            "✓ " + langLabel(language)
+        } else {
+            "✓ " + langLabel(language) + "\n⚠ ચકાસો: " + lastUncertain
+        }
         val actions = ArrayList<Pair<String, () -> Unit>>()
         if (isRaw) {
             actions.add(act("✨ સાફ") { if (replaceLast(lastClean)) showInsertedBar(language, false) })
