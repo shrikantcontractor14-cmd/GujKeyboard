@@ -613,6 +613,9 @@ object VoicePrompt {
                     "Examples: 'કેમ છો?' -> 'Kem chho?'; 'આજે meeting છે' -> 'Aaje meeting chhe'; 'મને WhatsApp કરજે' -> 'Mane WhatsApp karje'; " +
                     "'હું કાલે આવીશ' -> 'Hu kaale aavish'. Use simple phonetic spelling that Gujaratis use in chats (aa for long a, chh for છ, " +
                     "kh gh ch jh th dh bh as usual), no accents or special symbols. English words keep their normal English spelling. " +
+                    "VERY IMPORTANT: every English word or loanword (next, front, back, photo, prompt, video, message, office, ...) must be written " +
+                    "in correct English spelling, never phonetically like Gujarati: 'નેક્સ્ટ ફોટા માટે ફ્રન્ટ આપો' -> 'Next photo maate front aapo' " +
+                    "(NOT 'nekst fotaa maate frant aapo'). Only real Gujarati words are written phonetically. " +
                     "This SCRIPT SETTING overrides every rule below that mentions Gujarati script or Devanagari. " +
                     "The \"language\" field still tells the language actually spoken. Entries of the personal vocabulary are in Gujarati script: " +
                     "use the same words but write them in English letters.\n\n"

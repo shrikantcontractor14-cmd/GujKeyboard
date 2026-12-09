@@ -33,7 +33,28 @@ object GujRoman {
     private val overrides = mapOf(
         "નમસ્તે" to "namaste", "કૃષ્ણ" to "krishna", "ગુજરાતી" to "gujarati", "ગુજરાત" to "gujarat",
         "ભારત" to "bharat", "રૂપિયા" to "rupiya", "ધન્યવાદ" to "dhanyavad", "આભાર" to "aabhar"
-    )
+    ) + englishWords()
+
+    /** English words that are sometimes written in Gujarati script: they come out with proper English spelling. */
+    private fun englishWords(): Map<String, String> {
+        val pairs = (
+            "નેક્સ્ટ=next ફ્રન્ટ=front બેક=back ફોટો=photo ફોટા=photo પ્રોમ્પ્ટ=prompt મેસેજ=message મીટિંગ=meeting " +
+            "ઓફિસ=office ફોન=phone મોબાઈલ=mobile મોબાઇલ=mobile વીડિયો=video ઓડિયો=audio કોલ=call લોકેશન=location ઓકે=ok " +
+            "ઈમેલ=email ઇમેઇલ=email ઈમેઈલ=email સ્ક્રીનશોટ=screenshot ડાઉનલોડ=download અપલોડ=upload ફાઈલ=file ફાઇલ=file " +
+            "લિંક=link પાસવર્ડ=password ઓટીપી=OTP એપ=app એપ્લિકેશન=application વોટ્સએપ=WhatsApp ગૂગલ=Google જીમેલ=Gmail " +
+            "ટાઈમ=time ટાઇમ=time ડેટા=data રિપોર્ટ=report પ્રોજેક્ટ=project ક્લાયન્ટ=client ક્લાયંટ=client " +
+            "કોન્ટ્રાક્ટર=contractor પેમેન્ટ=payment ઇન્વોઇસ=invoice ઈન્વોઈસ=invoice બુકિંગ=booking ડિલિવરી=delivery " +
+            "સ્ટેટસ=status અપડેટ=update સેન્ડ=send ડિલીટ=delete સેવ=save શેર=share કોપી=copy પેસ્ટ=paste ટેસ્ટ=test " +
+            "ચેક=check પ્લાન=plan ઓનલાઈન=online ઓનલાઇન=online ઓફલાઈન=offline સેટિંગ=setting સેટિંગ્સ=settings " +
+            "ઓર્ડર=order ડિઝાઇન=design ડિઝાઈન=design વર્ક=work ફ્રી=free બિઝી=busy પ્લીઝ=please સોરી=sorry"
+        ).split(" ")
+        val m = HashMap<String, String>()
+        for (p in pairs) {
+            val i = p.indexOf('=')
+            if (i > 0) m[p.substring(0, i)] = p.substring(i + 1)
+        }
+        return m
+    }
 
     private const val VIRAMA = '\u0ACD'      // ્
     private const val ANUSVARA = '\u0A82'    // ં
