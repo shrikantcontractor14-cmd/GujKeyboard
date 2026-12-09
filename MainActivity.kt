@@ -84,11 +84,30 @@ class MainActivity : Activity() {
             textSize = 18f
         })
 
+        // ---- Key vibration ----
+        layout.addView(heading("કી દબાવતાં વાઇબ્રેશન"))
+        val vibSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf("બંધ", "હળવું", "મધ્યમ", "વધુ")
+            )
+            setSelection(AppPrefs.vibrateLevel(this@MainActivity))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                    AppPrefs.setVibrateLevel(this@MainActivity, position)
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        }
+        layout.addView(vibSpinner)
+
         // ---- Smart mic ----
         layout.addView(heading("સ્માર્ટ માઇક (Gemini)"))
         layout.addView(note(
             "Google AI Studio (aistudio.google.com) માં Get API key થી મફત key બનાવી અહીં પેસ્ટ કરો. " +
-                    "Key ભરશો પછી 🎤 દબાવતાં સ્માર્ટ માઇક ચાલશે: ફંબલ સાફ, ગુજરાતી-English મિશ્ર, ભાષા આપમેળે ઓળખ. " +
+                    "Key ભરશો પછી કીબોર્ડનું માઇક બટન દબાવતાં સ્માર્ટ માઇક ચાલશે: ફંબલ સાફ, ગુજરાતી-English મિશ્ર, ભાષા આપમેળે ઓળખ. " +
                     "Key ખાલી હશે તો સાદું માઇક ચાલશે.\n\n" +
                     "⚠ મફત Gemini સેવામાં તમારો અવાજ Google પ્રોડક્ટ સુધારવા વપરાઈ શકે છે, એટલે ખાનગી વાતો/પાસવર્ડ ન બોલશો. " +
                     "Key કોઈને આપશો નહીં અને GitHub માં મૂકશો નહીં."
@@ -226,6 +245,12 @@ object AppPrefs {
     fun autoInsert(ctx: Context) = sp(ctx).getBoolean("auto_insert", true)
     fun englishLatin(ctx: Context) = sp(ctx).getBoolean("en_latin", true)
     fun dialectStd(ctx: Context) = sp(ctx).getBoolean("dialect_std", true)
+
+    // 0 = off, 1 = light, 2 = medium (default), 3 = strong
+    fun vibrateLevel(ctx: Context): Int = sp(ctx).getInt("vibrate_level", 2)
+    fun setVibrateLevel(ctx: Context, level: Int) {
+        sp(ctx).edit().putInt("vibrate_level", level).apply()
+    }
 
     fun save(ctx: Context, key: String, model: String, auto: Boolean, enLatin: Boolean, dialect: Boolean) {
         sp(ctx).edit()

@@ -7,11 +7,14 @@ import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
@@ -24,24 +27,29 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
 
 class KeyboardService : InputMethodService() {
 
-    private enum class Page { GU_MAIN, GU_MORE, EN, SYM }
+    private enum class Page { GU_MAIN, GU_MORE, EN, SYM, EMOJI }
     private enum class Shift { OFF, ONCE, LOCK }
 
     private var page = Page.GU_MAIN
     private var shiftState = Shift.OFF      // OFF = small letters, ONCE = next letter capital, LOCK = CAPS LOCK
     private var lastShiftTap = 0L
     private var symReturn = Page.EN         // which page to return to from symbols
+    private var emojiReturn = Page.GU_MAIN  // which page to return to from emoji
+    private var emojiCat = 0
+    private var vibrateMs = 22L
+    private var vibrator: Vibrator? = null
     private val shift: Boolean get() = shiftState != Shift.OFF
 
     private lateinit var root: LinearLayout
     private lateinit var keysArea: LinearLayout
     private lateinit var langPill: TextView
-    private lateinit var micBtn: TextView
+    private lateinit var micBtn: MicButton
     private lateinit var statusText: TextView
 
     private var recognizer: SpeechRecognizer? = null
@@ -115,7 +123,10 @@ class KeyboardService : InputMethodService() {
             isClickable = true
             setOnTouchListener { v, e ->
                 when (e.action) {
-                    MotionEvent.ACTION_DOWN -> v.alpha = 0.55f
+                    MotionEvent.ACTION_DOWN -> {
+                        v.alpha = 0.55f
+                        buzz()
+                    }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.alpha = 1f
                 }
                 false
@@ -178,11 +189,7 @@ class KeyboardService : InputMethodService() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        micBtn = TextView(this).apply {
-            text = "🎤"
-            textSize = 20f
-            gravity = Gravity.CENTER
-            background = ovalBg(Color.parseColor("#2563EB"))
+        micBtn = MicButton(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
             setOnClickListener { onMicTapped() }
         }
@@ -213,7 +220,12 @@ class KeyboardService : InputMethodService() {
         return root
     }
 
-    private fun isEnglish() = page == Page.EN || (page == Page.SYM && symReturn == Page.EN)
+    private fun isEnglish(): Boolean = when (page) {
+        Page.EN -> true
+        Page.SYM -> symReturn == Page.EN
+        Page.EMOJI -> emojiReturn == Page.EN || (emojiReturn == Page.SYM && symReturn == Page.EN)
+        else -> false
+    }
 
     private fun toggleLanguage() {
         page = if (isEnglish()) Page.GU_MAIN else Page.EN
@@ -261,6 +273,7 @@ class KeyboardService : InputMethodService() {
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
                     v.alpha = 0.55f
+                    buzz()
                     deleteOne()
                     val task = object : Runnable {
                         override fun run() {
@@ -286,7 +299,13 @@ class KeyboardService : InputMethodService() {
         keysArea.removeAllViews()
         langPill.text = if (isEnglish()) "English" else "ગુજરાતી"
 
+        if (page == Page.EMOJI) {
+            renderEmoji()
+            return
+        }
+
         when (page) {
+            Page.EMOJI -> {}
             Page.GU_MAIN -> guMain.forEach { addRow(it) }
             Page.GU_MORE -> guMore.forEach { addRow(it) }
             Page.SYM -> symRows.forEach { addRow(it) }
@@ -307,6 +326,7 @@ class KeyboardService : InputMethodService() {
         val bottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
         when (page) {
+            Page.EMOJI -> {}
             Page.GU_MAIN -> bottom.addView(fnKey("અ ૧ ?", 1.5f) { page = Page.GU_MORE; render() })
             Page.GU_MORE -> {
                 bottom.addView(fnKey("ક ખ", 1.3f) { page = Page.GU_MAIN; render() })
@@ -323,7 +343,8 @@ class KeyboardService : InputMethodService() {
         }
 
         bottom.addView(fnKey("🌐", 1f) { toggleLanguage() })
-        bottom.addView(makeKey(if (isEnglish()) "Space" else "સ્પેસ", 3.5f, textSp = 14f) { commit(" ") })
+        bottom.addView(fnKey("😊", 1f) { emojiReturn = page; page = Page.EMOJI; render() })
+        bottom.addView(makeKey(if (isEnglish()) "Space" else "સ્પેસ", 3f, textSp = 14f) { commit(" ") })
 
         if (page == Page.EN || page == Page.SYM) bottom.addView(fnKey(".", 1f) { commit(".") })
         if (page != Page.EN) bottom.addView(deleteKey(1.3f))
@@ -335,13 +356,167 @@ class KeyboardService : InputMethodService() {
     }
 
 
+    // ---------- Vibration ----------
+    @Suppress("DEPRECATION")
+    private fun buzz() {
+        if (vibrateMs <= 0L) return
+        var v = vibrator
+        if (v == null) {
+            v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            vibrator = v
+        }
+        if (v == null || !v.hasVibrator()) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                v.vibrate(VibrationEffect.createOneShot(vibrateMs, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                v.vibrate(vibrateMs)
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        vibrateMs = when (AppPrefs.vibrateLevel(this)) {
+            0 -> 0L
+            1 -> 12L
+            3 -> 38L
+            else -> 22L
+        }
+    }
+
+    // ---------- Emoji ----------
+    private val emojiTabs = listOf("⭐", "😀", "👍", "❤️", "🪔", "🍔")
+
+    private val popularEmojis = listOf(
+        "😂", "❤️", "😍", "🙏", "👍", "😊", "😭", "🔥", "😘", "🥰", "😁", "😅",
+        "🤣", "😎", "🎉", "👏", "💯", "🙌", "😢", "😉", "🤔", "😡", "🙂", "😴",
+        "🤝", "👌", "✌️", "💪", "🌹", "🎂", "🥳", "😇", "🤗", "😋", "🤩", "💔"
+    )
+
+    private val emojiFaces = listOf(
+        "😂", "🤣", "😊", "😍", "🥰", "😘", "😁", "😅", "😭", "😢", "😎", "🤩",
+        "😉", "🙂", "😇", "🤗", "🤔", "🙄", "😏", "😒", "😔", "😴", "🤤", "😋",
+        "😜", "🤪", "😬", "😱", "😳", "🥺", "😡", "🤬", "😤", "🥵", "🥶", "🤯",
+        "🥳", "🤠", "😷", "🤒", "🤕", "🤮", "😈", "💀", "👻", "🤡", "💩", "🙈",
+        "🙉", "🙊", "😀", "😃", "😄", "😆", "😐", "😶", "😪", "😓", "😩", "😫"
+    )
+
+    private val emojiHands = listOf(
+        "👍", "👎", "👏", "🙌", "🙏", "🤝", "👌", "✌️", "🤞", "🤟", "🤘", "🤙",
+        "👋", "🤚", "✋", "🖐️", "👊", "✊", "🤛", "🤜", "💪", "☝️", "👆", "👇",
+        "👈", "👉", "✍️", "🤳", "💅", "👀", "👅", "👄", "🧠", "👶", "👦", "👧",
+        "👨", "👩", "👴", "👵", "🤦", "🤷", "🙋", "🙇"
+    )
+
+    private val emojiHearts = listOf(
+        "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🤎", "💔", "❣️", "💕",
+        "💞", "💓", "💗", "💖", "💘", "💝", "💯", "✨", "🌟", "⭐", "🔥", "💥",
+        "💫", "💢", "💦", "💤", "✅", "❌", "❓", "❗", "⚠️", "🚫", "🔔", "🔒",
+        "🔑", "📌", "📍", "➕", "➖", "➡️", "⬅️", "⬆️", "⬇️", "✔️", "☑️", "💲"
+    )
+
+    private val emojiIndia = listOf(
+        "🙏", "🕉️", "🚩", "🪔", "🇮🇳", "🎉", "🎊", "🎂", "🎁", "🎈", "🪁", "🏏",
+        "🥭", "🌸", "🌹", "🌺", "🌼", "🌻", "💐", "🐘", "🐅", "🦚", "🐄", "🛕",
+        "🕌", "⛪", "🌙", "☀️", "🌈", "🎆", "🎇", "🧨", "🍬", "🥁", "🎶", "🎵"
+    )
+
+    private val emojiFood = listOf(
+        "☕", "🍵", "🍛", "🍲", "🍚", "🍞", "🥪", "🍕", "🍔", "🍟", "🌮", "🍦",
+        "🍰", "🍫", "🍎", "🍌", "🍉", "🍇", "🥥", "🥕", "🌽", "🥤", "💧", "🍷",
+        "📱", "💻", "📷", "🎧", "🚗", "🏍️", "✈️", "🏠", "🏢", "💰", "💵", "📞", "📧"
+    )
+
+    private fun emojiPrefs() = getSharedPreferences("emoji", Context.MODE_PRIVATE)
+
+    private fun recentEmojis(): List<String> =
+        (emojiPrefs().getString("recent", "") ?: "").split(" ").filter { it.isNotEmpty() }
+
+    private fun addRecentEmoji(e: String) {
+        val list = ArrayList(recentEmojis())
+        list.remove(e)
+        list.add(0, e)
+        emojiPrefs().edit().putString("recent", list.take(24).joinToString(" ")).apply()
+    }
+
+    private fun emojiListFor(tab: Int): List<String> = when (tab) {
+        0 -> {
+            val all = LinkedHashSet<String>()
+            all.addAll(recentEmojis())
+            all.addAll(popularEmojis)
+            all.take(48)
+        }
+        1 -> emojiFaces
+        2 -> emojiHands
+        3 -> emojiHearts
+        4 -> emojiIndia
+        else -> emojiFood
+    }
+
+    private fun renderEmoji() {
+        // category tabs
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (i in emojiTabs.indices) {
+            val color = if (i == emojiCat) "#93C5FD" else "#CBD5E1"
+            tabs.addView(makeKey(emojiTabs[i], 1f, Color.parseColor(color), textSp = 18f) {
+                emojiCat = i
+                render()
+            })
+        }
+        keysArea.addView(tabs)
+
+        // scrollable emoji grid, 8 per row
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val items = emojiListFor(emojiCat)
+        var i = 0
+        while (i < items.size) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (c in 0 until 8) {
+                if (i + c < items.size) {
+                    val e = items[i + c]
+                    row.addView(makeKey(e, 1f, Color.WHITE, textSp = 22f) {
+                        commit(e)
+                        addRecentEmoji(e)
+                    })
+                } else {
+                    row.addView(View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                            setMargins(dp(2), dp(3), dp(2), dp(3))
+                        }
+                    })
+                }
+            }
+            list.addView(row)
+            i += 8
+        }
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(160)
+            )
+            addView(list)
+        }
+        keysArea.addView(scroll)
+
+        // bottom row: back, space, delete, enter
+        val bottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bottom.addView(fnKey(if (isEnglish()) "ABC" else "ગુજ", 1.5f) {
+            page = if (emojiReturn == Page.EMOJI) Page.GU_MAIN else emojiReturn
+            render()
+        })
+        bottom.addView(makeKey(if (isEnglish()) "Space" else "સ્પેસ", 4f, textSp = 14f) { commit(" ") })
+        bottom.addView(deleteKey(1.5f))
+        bottom.addView(
+            makeKey("↵", 1.5f, Color.parseColor("#2563EB"), Color.WHITE, 18f) { pressEnter() }
+        )
+        keysArea.addView(bottom)
+    }
+
     // ---------- Voice (continuous dictation + personal dictionary) ----------
     private fun updateMicUi() {
         if (!::micBtn.isInitialized) return
-        val on = continuous || smartRecording
-        micBtn.text = if (on) "⏹" else "🎤"
-        micBtn.setTextColor(Color.WHITE)
-        micBtn.background = ovalBg(Color.parseColor(if (on) "#EF4444" else "#2563EB"))
+        micBtn.recording = continuous || smartRecording
     }
 
     private fun setStatus(msg: String) {
@@ -787,7 +962,7 @@ class KeyboardService : InputMethodService() {
             ).apply { setMargins(dp(4), dp(2), dp(4), dp(2)) }
         }
         panel.addView(TextView(this).apply {
-            text = "🎙 બોલો… ગુજરાતી, English કે મિશ્ર"
+            text = "બોલો… ગુજરાતી, English કે મિશ્ર"
             textSize = 14f
             setTextColor(Color.parseColor("#94A3B8"))
             gravity = Gravity.CENTER
@@ -879,6 +1054,54 @@ private class WaveView(ctx: Context) : View(ctx) {
             val barH = h * 0.12f + h * 0.88f * lv
             val x = slot * i + slot / 2f
             canvas.drawLine(x, h / 2f - barH / 2f, x, h / 2f + barH / 2f, paint)
+        }
+    }
+}
+
+
+/** Standard microphone icon (capsule + holder + stem + base) drawn on a round button. */
+private class MicButton(ctx: Context) : View(ctx) {
+    var recording = false
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    private val circle = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.FILL
+    }
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val size = minOf(width, height).toFloat()
+        val u = size / 44f
+        val cx = width / 2f
+        val cy = height / 2f
+        circle.color = Color.parseColor(if (recording) "#EF4444" else "#2563EB")
+        canvas.drawCircle(cx, cy, size / 2f, circle)
+
+        if (recording) {
+            // stop square
+            val r = RectF(cx - 7f * u, cy - 7f * u, cx + 7f * u, cy + 7f * u)
+            canvas.drawRoundRect(r, 2.5f * u, 2.5f * u, fill)
+        } else {
+            val top = cy - 22f * u
+            // capsule
+            val capsule = RectF(cx - 5f * u, top + 9f * u, cx + 5f * u, top + 27f * u)
+            canvas.drawRoundRect(capsule, 5f * u, 5f * u, fill)
+            // U-shaped holder, stem and base
+            stroke.strokeWidth = 2.2f * u
+            val arc = RectF(cx - 9f * u, top + 13f * u, cx + 9f * u, top + 31f * u)
+            canvas.drawArc(arc, 0f, 180f, false, stroke)
+            canvas.drawLine(cx, top + 31f * u, cx, top + 35f * u, stroke)
+            canvas.drawLine(cx - 4.5f * u, top + 35f * u, cx + 4.5f * u, top + 35f * u, stroke)
         }
     }
 }
