@@ -102,11 +102,12 @@ class MainActivity : Activity() {
         })
 
         // ---- Keyboard modes ----
-        layout.addView(heading("કીબોર્ડના ત્રણ મોડ"))
+        layout.addView(heading("કીબોર્ડના ચાર મોડ"))
         layout.addView(note(
             "૧) ગુજરાતી: ગુજરાતી લિપિ (કેમ છો)\n" +
                     "૨) GU.EN: ગુજરાતી English અક્ષરમાં (kem chho). English કી, સજેશન અને માઇક બધું English અક્ષરમાં ગુજરાતી.\n" +
                     "૩) English: સાદું English.\n" +
+                    "૪) EN.GU: English અક્ષરની કી દબાવો, ગુજરાતી લિપિ લખાય (kem → કેમ). ઉપરની સજેશન પટ્ટીમાં બીજા વિકલ્પ (હું, ણ, ળ, ટ, ડ, ી...) અને English શબ્દ પણ મળે.\n" +
                     "કીબોર્ડમાં ઉપર ડાબી બાજુના ભાષા બટન કે 🌐 દબાવતાં ત્રણેય વારાફરતી બદલાય છે. છેલ્લો પસંદ કરેલો મોડ યાદ રહે છે."
         ))
 
@@ -371,7 +372,8 @@ object AppPrefs {
         sp(ctx).edit().putInt("dialect_region", v).apply()
     }
 
-    // Keyboard mode: 0 = ગુજરાતી (Gujarati script), 1 = GU.EN (Gujarati in English letters), 2 = English
+    // Keyboard mode: 0 = ગુજરાતી (Gujarati script), 1 = GU.EN (Gujarati in English letters), 2 = English,
+    // 3 = EN.GU (press English letters, Gujarati script is written)
     fun kbMode(ctx: Context): Int = sp(ctx).getInt("kb_mode", 0)
     fun setKbMode(ctx: Context, v: Int) {
         sp(ctx).edit().putInt("kb_mode", v).apply()

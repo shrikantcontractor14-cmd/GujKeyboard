@@ -63,6 +63,10 @@ class KeyboardService : InputMethodService() {
     private val refreshTask = Runnable { refreshSuggestions() }
     private lateinit var statusText: TextView
 
+    // EN.GU mode: English letters typed so far for the current word (shown as Gujarati while typing)
+    private val guBuf = StringBuilder()
+    private var lastGuEdit = 0L
+
     // Clipboard paste pop-up
     private lateinit var clipBar: LinearLayout
     private var clipMgr: ClipboardManager? = null
@@ -155,6 +159,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun commit(text: String) {
+        finishGuComposing()
         hideResultBar()
         hideClipBar()
         val ic = currentInputConnection ?: return
@@ -166,6 +171,11 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun deleteOne() {
+        if (guBuf.isNotEmpty()) {
+            guBuf.deleteCharAt(guBuf.length - 1)
+            updateGuComposing()
+            return
+        }
         hideResultBar()
         hideClipBar()
         sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
@@ -173,6 +183,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun pressEnter() {
+        finishGuComposing()
         val info = currentInputEditorInfo
         val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
         val noEnterAction = (info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
@@ -306,10 +317,11 @@ class KeyboardService : InputMethodService() {
 
     // Modes: 0 = ગુજરાતી (Gujarati script keys), 1 = GU.EN (Gujarati in English letters), 2 = English
     private fun toggleLanguage() {
-        applyMode((AppPrefs.kbMode(this) + 1) % 3, announce = true)
+        applyMode((AppPrefs.kbMode(this) + 1) % 4, announce = true)
     }
 
     private fun applyMode(mode: Int, announce: Boolean = false) {
+        finishGuComposing()
         AppPrefs.setKbMode(this, mode)
         page = if (mode == 0) Page.GU_MAIN else Page.EN
         shiftState = Shift.OFF
@@ -319,6 +331,7 @@ class KeyboardService : InputMethodService() {
                 when (mode) {
                     0 -> "ગુજરાતી લિપિ (કેમ છો)"
                     1 -> "GU.EN: ગુજરાતી English અક્ષરમાં (kem chho)"
+                    3 -> "EN.GU: English દબાવો, ગુજરાતી લખાશે"
                     else -> "English"
                 }
             )
@@ -345,7 +358,11 @@ class KeyboardService : InputMethodService() {
         chars.forEach { ch ->
             val shown = if (shiftable && shift) ch.uppercase() else ch
             row.addView(makeKey(shown) {
-                commit(shown)
+                if (page == Page.EN && AppPrefs.kbMode(this) == 3 && ch.length == 1 && ch[0] in 'a'..'z') {
+                    guType(ch[0])
+                } else {
+                    commit(shown)
+                }
                 if (shiftState == Shift.ONCE && page == Page.EN) {
                     shiftState = Shift.OFF
                     render()
@@ -392,7 +409,8 @@ class KeyboardService : InputMethodService() {
         keysArea.removeAllViews()
         langPill.text = when {
             !isEnglish() -> "ગુજરાતી"
-            AppPrefs.isRoman(this) -> "GU.EN"
+            AppPrefs.kbMode(this) == 1 -> "GU.EN"
+            AppPrefs.kbMode(this) == 3 -> "EN.GU"
             else -> "English"
         }
 
@@ -441,7 +459,7 @@ class KeyboardService : InputMethodService() {
 
         bottom.addView(fnKey("🌐", 1f) { toggleLanguage() })
         bottom.addView(fnKey("😊", 1f) { emojiReturn = page; page = Page.EMOJI; render() })
-        bottom.addView(makeKey(if (isEnglish()) "Space" else "સ્પેસ", 3f, textSp = 14f) { commit(" ") })
+        bottom.addView(makeKey(spaceLabel(), 3f, textSp = 14f) { commit(" ") })
 
         if (page == Page.EN || page == Page.SYM) bottom.addView(fnKey(".", 1f) { commit(".") })
         if (page != Page.EN) bottom.addView(deleteKey(1.3f))
@@ -526,7 +544,7 @@ class KeyboardService : InputMethodService() {
         }
         suggestScroll.visibility = View.VISIBLE
         val before = ic.getTextBeforeCursor(60, 0)?.toString() ?: ""
-        val items = Suggest.suggest(this, before)
+        val items = if (AppPrefs.kbMode(this) == 3 && guBuf.isNotEmpty()) guCandidates() else Suggest.suggest(this, before)
         suggestBar.removeAllViews()
         for (item in items) {
             suggestBar.addView(TextView(this).apply {
@@ -550,6 +568,14 @@ class KeyboardService : InputMethodService() {
         val ic = currentInputConnection ?: return
         buzz()
         hideResultBar()
+        if (item.deleteBefore < 0) {
+            // EN.GU candidate: replaces the word being typed
+            guBuf.setLength(0)
+            ic.commitText(item.insert, 1)
+            if (!isPasswordField()) Suggest.learnText(this, item.insert)
+            scheduleRefresh()
+            return
+        }
         ic.beginBatchEdit()
         if (item.deleteBefore > 0) ic.deleteSurroundingText(item.deleteBefore, 0)
         ic.commitText(item.insert, 1)
@@ -564,6 +590,10 @@ class KeyboardService : InputMethodService() {
         candidatesStart: Int, candidatesEnd: Int
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        // the cursor was moved away while a word was being typed: forget it
+        if (guBuf.isNotEmpty() && candidatesStart < 0 && System.currentTimeMillis() - lastGuEdit > 400) {
+            guBuf.setLength(0)
+        }
         scheduleRefresh()
     }
 
@@ -695,7 +725,56 @@ class KeyboardService : InputMethodService() {
         clipBar.visibility = View.GONE
     }
 
-    // ---------- Three modes: ગુજરાતી / GU.EN / English ----------
+    // ---------- EN.GU: type English letters, get Gujarati script ----------
+    private fun spaceLabel(): String = when {
+        !isEnglish() -> "સ્પેસ"
+        AppPrefs.kbMode(this) == 3 -> "EN → ગુજરાતી"
+        AppPrefs.kbMode(this) == 1 -> "GU.EN"
+        else -> "Space"
+    }
+
+    private fun guType(c: Char) {
+        if (isPasswordField()) {
+            commit(c.toString())
+            return
+        }
+        hideResultBar()
+        hideClipBar()
+        if (guBuf.length >= 30) finishGuComposing()
+        guBuf.append(c)
+        updateGuComposing()
+    }
+
+    private fun updateGuComposing() {
+        val ic = currentInputConnection ?: return
+        lastGuEdit = System.currentTimeMillis()
+        ic.setComposingText(if (guBuf.isEmpty()) "" else RomanGuj.convert(guBuf.toString()), 1)
+        scheduleRefresh()
+    }
+
+    /** Keeps the Gujarati word that is shown while typing and clears the English letters behind it. */
+    private fun finishGuComposing() {
+        if (guBuf.isEmpty()) return
+        guBuf.setLength(0)
+        currentInputConnection?.finishComposingText()
+    }
+
+    private fun guCandidates(): List<SuggestItem> {
+        val raw = guBuf.toString()
+        val primary = RomanGuj.convert(raw)
+        val out = ArrayList<SuggestItem>()
+        val seen = HashSet<String>()
+        fun add(label: String) {
+            if (label.isNotEmpty() && seen.add(label)) out.add(SuggestItem(label, -1, "$label "))
+        }
+        add(primary)
+        add(raw)                                   // keep the English word as typed
+        for (v in RomanGuj.variants(primary).take(4)) add(v)
+        for (w in Suggest.matchRoman(this, raw.lowercase(), 3)) add(w)
+        return out.take(9)
+    }
+
+    // ---------- Four modes: ગુજરાતી / GU.EN / English / EN.GU ----------
     /** In "English letters" mode, any Gujarati script in dictated text is written in English letters. */
     private fun scriptOut(text: String): String =
         if (AppPrefs.isRoman(this)) GujRoman.convert(text) else text
@@ -1179,7 +1258,7 @@ class KeyboardService : InputMethodService() {
 
     // If you speak Gujarati on the English keyboard (or the opposite), switch the keyboard to match.
     private fun autoSwitchLanguage(language: String, clean: String) {
-        if (AppPrefs.isRoman(this)) return   // GU.EN mode: stay on the English keys
+        if (AppPrefs.isRoman(this) || AppPrefs.kbMode(this) == 3) return   // GU.EN / EN.GU: stay on the English keys
         if (clean.trim().split(Regex("\\s+")).size < 2) return
         if (language == "gu" && isEnglish()) {
             applyMode(0)
@@ -1197,6 +1276,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun insertVoice(text: String) {
+        finishGuComposing()
         val ic = currentInputConnection ?: return
         val t = "$text "
         ic.commitText(t, 1)
@@ -1367,6 +1447,7 @@ class KeyboardService : InputMethodService() {
         recognizer?.cancel()
         listening = false
         if (smartRecording) finishSmartRecording(false)
+        finishGuComposing()
         hideResultBar()
         hideClipBar(markHandled = false)
         updateMicUi()

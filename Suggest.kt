@@ -48,6 +48,24 @@ object Suggest {
         builtIn.filter { GujRoman.hasGujarati(it) }.map { GujRoman.convert(it) }.distinct()
     }
 
+    // Gujarati words with their English-letter spelling (for the EN.GU mode suggestions)
+    private val romanCache = HashMap<String, String>()
+    private fun romanOf(w: String): String = romanCache.getOrPut(w) { GujRoman.convert(w).lowercase() }
+
+    /** Gujarati words (learned + starter list) whose English spelling starts with [prefix]. */
+    fun matchRoman(ctx: Context, prefix: String, limit: Int): List<String> {
+        load(ctx)
+        if (prefix.isEmpty()) return emptyList()
+        val found = ArrayList<Pair<String, Int>>()
+        for ((w, c) in uni) {
+            if (GujRoman.hasGujarati(w) && romanOf(w).startsWith(prefix)) found.add(Pair(w, c + 1000))
+        }
+        for (w in builtIn) {
+            if (GujRoman.hasGujarati(w) && romanOf(w).startsWith(prefix)) found.add(Pair(w, 1))
+        }
+        return found.sortedByDescending { it.second }.map { it.first }.distinct().take(limit)
+    }
+
     private var loaded = false
     private val uni = HashMap<String, Int>()
     private val bi = HashMap<String, Int>()
