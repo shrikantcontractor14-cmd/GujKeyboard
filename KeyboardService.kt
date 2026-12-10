@@ -1398,8 +1398,7 @@ class KeyboardService : InputMethodService() {
         }
         val fx = ArrayList<AudioEffect>()
         try {
-            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId)?.let { it.enabled = true; fx.add(it) }
-            if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(rec.audioSessionId)?.let { it.enabled = true; fx.add(it) }
+            // No NoiseSuppressor / AutomaticGainControl: the recogniser gets the unprocessed voice
         } catch (e: Exception) { }
         try {
             rec.startRecording()
@@ -1457,11 +1456,11 @@ class KeyboardService : InputMethodService() {
                 val loud = rms > Math.max(250.0, noise * 1.8)
                 if (loud) { voiced++; quiet = 0 } else quiet++
 
-                if (voiced == 0 && pcm.size() > 32000) {
-                    // only silence so far: keep just the last 0.5 s so the start of the next word is not cut
+                if (stream && voiced == 0 && pcm.size() > 128000) {
+                    // only silence so far: keep the last 3 s so the start of the next word is not cut
                     val b = pcm.toByteArray()
                     pcm.reset()
-                    pcm.write(b, b.size - 16000, 16000)
+                    pcm.write(b, b.size - 96000, 96000)
                 }
                 if (stream && voiced >= 10) {
                     val ms = pcm.size() / 32
@@ -1484,7 +1483,7 @@ class KeyboardService : InputMethodService() {
             for (f in fx) try { f.release() } catch (e: Exception) { }
         }
         if (!captureCancel) {
-            if (voiced >= 8 && emitPiece(pcm.toByteArray(), gen)) emitted++
+            if ((!stream || voiced >= 3) && emitPiece(pcm.toByteArray(), gen)) emitted++
             handler.post {
                 if (gen == discardGen && !smartRecording && chunkQueue.isEmpty() && !chunkBusy) {
                     setStatus(if (piecesThisSession == 0) "કંઈ સંભળાયું નહીં, ફરી બોલો" else "")

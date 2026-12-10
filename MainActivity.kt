@@ -719,7 +719,8 @@ object GeminiClient {
                     .put("data", Base64.encodeToString(audio, Base64.NO_WRAP))
             )
             val textPart = JSONObject().put(
-                "text", "Transcribe and clean this dictation. Reply with the JSON object only."
+                "text", "Transcribe and clean this dictation. Include every spoken word, even soft or fast ones, " +
+                    "in Gujarati or English; never skip or summarise. Reply with the JSON object only."
             )
             val body = JSONObject()
                 .put("system_instruction", sys)
