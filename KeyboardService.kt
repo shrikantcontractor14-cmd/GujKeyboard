@@ -323,8 +323,25 @@ class KeyboardService : InputMethodService() {
             setOnClickListener { buzz(); openSearch() }
         }
 
+        val settingsBtn = TextView(this).apply {
+            text = "⚙"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#334155"))
+            background = ovalBg(Color.parseColor("#E2E8F0"))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { setMargins(0, 0, dp(8), 0) }
+            setOnClickListener {
+                buzz()
+                startActivity(
+                    Intent(this@KeyboardService, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+
         strip.addView(langPill)
         strip.addView(statusText)
+        strip.addView(settingsBtn)
         strip.addView(searchBtn)
         strip.addView(micLangChip)
         strip.addView(micBtn)
@@ -528,11 +545,17 @@ class KeyboardService : InputMethodService() {
                     v.alpha = 1f
                     repeatTask?.let { handler.removeCallbacks(it) }
                     repeatTask = null
+                    stopMicForEditing()
                 }
             }
             true
         }
         return key
+    }
+
+    private fun stopMicForEditing() {
+        if (continuous) stopDictation()
+        if (smartRecording) finishSmartRecording(true)
     }
 
     private fun addPlainRows(rows: List<List<String>>) {
@@ -1259,7 +1282,7 @@ class KeyboardService : InputMethodService() {
     // Called after every round: either restart (continuous) or finish.
     private fun afterRound() {
         if (continuous) {
-            if (silentCycles >= 40) {
+            if (silentCycles >= 12) {
                 continuous = false
                 updateMicUi()
                 setStatus("કંઈ સંભળાયું નહીં, માઇક બંધ કર્યું")
@@ -1347,6 +1370,7 @@ class KeyboardService : InputMethodService() {
     @Volatile private var smartLevel = 0
     private var smartRecording = false
     private var smartStart = 0L
+    @Volatile private var lastVoiceAt = 0L
     private var streamMode = true
     private var waveView: WaveView? = null
     private var timerText: TextView? = null
@@ -1372,6 +1396,10 @@ class KeyboardService : InputMethodService() {
             waveView?.push(lv)
             val sec = ((System.currentTimeMillis() - smartStart) / 1000).toInt()
             timerText?.text = String.format("%d:%02d", sec / 60, sec % 60)
+            if (System.currentTimeMillis() - lastVoiceAt > 60000) {
+                finishSmartRecording(true)
+                return
+            }
             // One single piece must stay below Gemini's 20 MB request limit
             if (!streamMode && sec >= 240) {
                 finishSmartRecording(true)
@@ -1430,6 +1458,7 @@ class KeyboardService : InputMethodService() {
         capturing = true
         smartRecording = true
         smartStart = System.currentTimeMillis()
+        lastVoiceAt = smartStart
         piecesThisSession = 0
         prevText = try {
             currentInputConnection?.getTextBeforeCursor(150, 0)?.toString().orEmpty()
@@ -1470,7 +1499,7 @@ class KeyboardService : InputMethodService() {
                 val rms = Math.sqrt(sum / n)
                 if (rms < noise * 1.6) noise = (noise * 0.97 + rms * 0.03).coerceIn(80.0, 1500.0)
                 val loud = rms > Math.max(250.0, noise * 1.8)
-                if (loud) { voiced++; quiet = 0 } else quiet++
+                if (loud) { voiced++; quiet = 0; lastVoiceAt = System.currentTimeMillis() } else quiet++
 
                 if (stream && voiced == 0 && pcm.size() > 128000) {
                     // only silence so far: keep the last 3 s so the start of the next word is not cut
