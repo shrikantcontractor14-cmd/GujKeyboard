@@ -731,7 +731,7 @@ object GeminiClient {
                             .put("parts", JSONArray().put(audioPart).put(textPart))
                     )
                 )
-                .put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+                .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0))
 
             val (code, text) = post(apiKey, model, body)
             if (code !in 200..299) {

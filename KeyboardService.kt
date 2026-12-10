@@ -584,6 +584,7 @@ class KeyboardService : InputMethodService() {
 
         if (page == Page.EN || page == Page.SYM) bottom.addView(fnKey(".", 1f) { commit(".") })
         if (page != Page.EN) bottom.addView(deleteKey(1.3f))
+        bottom.addView(fnKey("?", 1f) { commit("?") })
 
         bottom.addView(
             makeKey("↵", 1.5f, Color.parseColor("#2563EB"), Color.WHITE, 18f) { pressEnter() }
@@ -751,6 +752,9 @@ class KeyboardService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        toolbarOpen = getSharedPreferences("appprefs", Context.MODE_PRIVATE)
+            .getBoolean("toolbar_open", true)
+        updateTopBars()
         vibrateMs = when (AppPrefs.vibrateLevel(this)) {
             0 -> 0L
             1 -> 12L
@@ -866,6 +870,8 @@ class KeyboardService : InputMethodService() {
             closeSearch()
         } else {
             toolbarOpen = !toolbarOpen
+            getSharedPreferences("appprefs", Context.MODE_PRIVATE).edit()
+                .putBoolean("toolbar_open", toolbarOpen).apply()
             updateTopBars()
         }
     }
@@ -1237,7 +1243,7 @@ class KeyboardService : InputMethodService() {
     // Called after every round: either restart (continuous) or finish.
     private fun afterRound() {
         if (continuous) {
-            if (silentCycles >= 3) {
+            if (silentCycles >= 40) {
                 continuous = false
                 updateMicUi()
                 setStatus("કંઈ સંભળાયું નહીં, માઇક બંધ કર્યું")
@@ -1269,7 +1275,10 @@ class KeyboardService : InputMethodService() {
             recognizer?.destroy()
             recognizer = null
             val quiet = error == SpeechRecognizer.ERROR_NO_MATCH ||
-                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                    error == SpeechRecognizer.ERROR_CLIENT ||
+                    error == 11   // recogniser service disconnected
             if (continuous && quiet) {
                 silentCycles++
                 afterRound()
@@ -1426,7 +1435,7 @@ class KeyboardService : InputMethodService() {
         val pcm = java.io.ByteArrayOutputStream()
         var voiced = 0                                 // loud frames in the current piece
         var quiet = 0                                  // quiet frames in a row
-        var noise = 300.0                              // learned background noise level
+        var noise = 150.0                              // learned background noise level
         var emitted = 0
         try {
             while (capturing) {
@@ -1445,19 +1454,19 @@ class KeyboardService : InputMethodService() {
                 smartLevel = peak
                 val rms = Math.sqrt(sum / n)
                 if (rms < noise * 1.6) noise = (noise * 0.97 + rms * 0.03).coerceIn(80.0, 1500.0)
-                val loud = rms > Math.max(500.0, noise * 2.5)
+                val loud = rms > Math.max(250.0, noise * 1.8)
                 if (loud) { voiced++; quiet = 0 } else quiet++
 
-                if (voiced == 0 && pcm.size() > 12800) {
-                    // only silence so far: keep just the last 0.2 s so the start of the next word is not cut
+                if (voiced == 0 && pcm.size() > 32000) {
+                    // only silence so far: keep just the last 0.5 s so the start of the next word is not cut
                     val b = pcm.toByteArray()
                     pcm.reset()
-                    pcm.write(b, b.size - 6400, 6400)
+                    pcm.write(b, b.size - 16000, 16000)
                 }
                 if (stream && voiced >= 10) {
                     val ms = pcm.size() / 32
-                    val cut = (quiet >= 35 && ms >= 3000) ||      // 0.7 s pause after 3 s of speech
-                            (quiet >= 60 && ms >= 1200) ||        // 1.2 s pause after short speech
+                    val cut = (quiet >= 50 && ms >= 3000) ||      // 1.0 s pause after 3 s of speech
+                            (quiet >= 80 && ms >= 1200) ||        // 1.6 s pause after short speech
                             (ms >= 20000 && quiet >= 12) ||       // long speech: cut at the next small gap
                             ms >= 28000                           // never longer than 28 s
                     if (cut) {
