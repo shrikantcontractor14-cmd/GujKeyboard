@@ -227,6 +227,16 @@ class KeyboardService : InputMethodService() {
         scheduleRefresh()
     }
 
+    /** Computer-style Delete: removes the character to the RIGHT of the cursor. */
+    private fun deleteForward() {
+        finishGuComposing()
+        if (searchMode) return
+        hideResultBar()
+        hideClipBar()
+        sendDownUpKeyEvents(KeyEvent.KEYCODE_FORWARD_DEL)
+        scheduleRefresh()
+    }
+
     private fun pressEnter() {
         finishGuComposing()
         if (searchMode) {
@@ -496,18 +506,18 @@ class KeyboardService : InputMethodService() {
     private fun fnKey(label: String, weight: Float, onTap: () -> Unit) =
         makeKey(label, weight, Color.parseColor("#CBD5E1"), textSp = 15f, onTap = onTap)
 
-    private fun deleteKey(weight: Float): TextView {
-        val key = makeKey("⌫", weight, Color.parseColor("#CBD5E1"), textSp = 18f) {}
+    private fun deleteKey(weight: Float, forward: Boolean = false): TextView {
+        val key = makeKey(if (forward) "⌦" else "⌫", weight, Color.parseColor("#CBD5E1"), textSp = 18f) {}
         key.setOnClickListener(null)
         key.setOnTouchListener { v, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
                     v.alpha = 0.55f
                     buzz()
-                    deleteOne()
+                    if (forward) deleteForward() else deleteOne()
                     val task = object : Runnable {
                         override fun run() {
-                            deleteOne()
+                            if (forward) deleteForward() else deleteOne()
                             handler.postDelayed(this, 50)
                         }
                     }
@@ -523,6 +533,13 @@ class KeyboardService : InputMethodService() {
             true
         }
         return key
+    }
+
+    private fun addPlainRows(rows: List<List<String>>) {
+        addRow(rows[0])
+        addRow(rows[1])
+        addRow(rows[2], trailing = deleteKey(1.2f, forward = true))
+        addRow(rows[3], trailing = deleteKey(1.3f))
     }
 
     private fun render() {
@@ -542,13 +559,13 @@ class KeyboardService : InputMethodService() {
 
         when (page) {
             Page.EMOJI -> {}
-            Page.GU_MAIN -> guMain.forEach { addRow(it) }
-            Page.GU_MORE -> guMore.forEach { addRow(it) }
-            Page.SYM -> symRows.forEach { addRow(it) }
+            Page.GU_MAIN -> addPlainRows(guMain)
+            Page.GU_MORE -> addPlainRows(guMore)
+            Page.SYM -> addPlainRows(symRows)
             Page.EN -> {
                 addRow(enRows[0])
                 addRow(enRows[1], shiftable = true)
-                addRow(enRows[2], shiftable = true)
+                addRow(enRows[2], shiftable = true, trailing = deleteKey(1.2f, forward = true))
                 val shiftKey = when (shiftState) {
                     Shift.OFF -> makeKey("⇧", 1.5f, Color.parseColor("#CBD5E1"), textSp = 18f) { onShiftTapped() }
                     Shift.ONCE -> makeKey("⇧", 1.5f, Color.WHITE, Color.parseColor("#1D4ED8"), 18f) { onShiftTapped() }
@@ -583,7 +600,6 @@ class KeyboardService : InputMethodService() {
         bottom.addView(makeKey(spaceLabel(), 3f, textSp = 14f) { commit(" ") })
 
         if (page == Page.EN || page == Page.SYM) bottom.addView(fnKey(".", 1f) { commit(".") })
-        if (page != Page.EN) bottom.addView(deleteKey(1.3f))
         bottom.addView(fnKey("?", 1f) { commit("?") })
 
         bottom.addView(
