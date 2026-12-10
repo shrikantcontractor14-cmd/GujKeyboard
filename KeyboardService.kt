@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.res.Configuration
 import android.content.Intent
 import android.net.Uri
 import android.content.pm.PackageManager
@@ -31,6 +30,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -54,8 +54,6 @@ class KeyboardService : InputMethodService() {
     private var vibrateMs = 22L
     private var vibrator: Vibrator? = null
     private val shift: Boolean get() = shiftState != Shift.OFF
-    private val isLandscape: Boolean
-        get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     private lateinit var root: LinearLayout
     private lateinit var keysArea: LinearLayout
@@ -469,13 +467,11 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun addRow(chars: List<String>, shiftable: Boolean = false, leading: View? = null, trailing: View? = null) {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        fun keyFor(ch: String): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        leading?.let { row.addView(it) }
+        chars.forEach { ch ->
             val shown = if (shiftable && shift) ch.uppercase() else ch
-            return makeKey(shown) {
+            row.addView(makeKey(shown) {
                 if (page == Page.EN && AppPrefs.kbMode(this) == 3 && ch.length == 1 && ch[0] in 'a'..'z') {
                     guType(ch[0])
                 } else {
@@ -485,31 +481,9 @@ class KeyboardService : InputMethodService() {
                     shiftState = Shift.OFF
                     render()
                 }
-            }
+            })
         }
-        if (isLandscape && chars.size >= 6) {
-            // Split the row into two touch-friendly halves for two-thumb typing.
-            val mid = (chars.size + 1) / 2
-            val left = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val right = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            leading?.let { left.addView(it) }
-            chars.take(mid).forEach { left.addView(keyFor(it), LinearLayout.LayoutParams(0, keyH(), 1f)) }
-            chars.drop(mid).forEach { right.addView(keyFor(it), LinearLayout.LayoutParams(0, keyH(), 1f)) }
-            trailing?.let { right.addView(it) }
-            row.addView(left)
-            row.addView(View(this), LinearLayout.LayoutParams(dp(22), 1))
-            row.addView(right)
-        } else {
-            leading?.let { row.addView(it) }
-            chars.forEach { row.addView(keyFor(it)) }
-            trailing?.let { row.addView(it) }
-        }
+        trailing?.let { row.addView(it) }
         keysArea.addView(row)
     }
 
@@ -778,7 +752,7 @@ class KeyboardService : InputMethodService() {
             else -> 22L
         }
         updateMicLangChip()
-        if (::keysArea.isInitialized) render()
+        if (::keysArea.isInitialized && builtKeyH != keyH()) render()
         hideClipBar(markHandled = false)
         showClipIfFresh()
         scheduleRefresh()
@@ -1145,7 +1119,18 @@ class KeyboardService : InputMethodService() {
         micLangChip.background = bg(Color.parseColor(if (lang == 0) "#E2E8F0" else "#059669"), 14)
     }
 
+    // Keep the screen awake while the mic is listening (no touches happen while you speak)
+    private fun keepScreenAwake(on: Boolean) {
+        try {
+            val w = window?.window
+            if (on) w?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else w?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (::micBtn.isInitialized) micBtn.keepScreenOn = on
+        } catch (e: Exception) { }
+    }
+
     private fun updateMicUi() {
+        keepScreenAwake(continuous || smartRecording)
         if (continuous) muteBeep() else unmuteBeepSoon()
         if (!::micBtn.isInitialized) return
         micBtn.recording = continuous || smartRecording
@@ -1216,17 +1201,7 @@ class KeyboardService : InputMethodService() {
         r.setRecognitionListener(listener)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            when (AppPrefs.micLang(this@KeyboardService)) {
-                1 -> putExtra(RecognizerIntent.EXTRA_LANGUAGE, "gu-IN")
-                2 -> putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                else -> {
-                    // Auto mode: compatible speech services may detect and switch these languages.
-                    putExtra("android.speech.extra.LANGUAGE_DETECTION_ALLOWED", true)
-                    putExtra("android.speech.extra.LANGUAGE_SWITCH_ALLOWED", true)
-                    putStringArrayListExtra("android.speech.extra.SUPPORTED_LANGUAGES",
-                        arrayListOf("gu-IN", "en-IN", "hi-IN"))
-                }
-            }
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (AppPrefs.micLang(this@KeyboardService) == 2) "en-IN" else "gu-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             // Ask the recogniser to wait longer during pauses (some phones ignore these)
@@ -1374,16 +1349,18 @@ class KeyboardService : InputMethodService() {
         }
         hideResultBar()
         hideClipBar()
+        pendingFile?.delete()
+        pendingFile = null
         val file = File(cacheDir, "voice_" + System.currentTimeMillis() + ".aac")
         try {
             val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
-            rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+            rec.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             rec.setOutputFormat(MediaRecorder.OutputFormat.AAC_ADTS)
             rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             rec.setAudioSamplingRate(16000)
-            rec.setAudioEncodingBitRate(48000)
+            rec.setAudioEncodingBitRate(96000)
             rec.setAudioChannels(1)
-            rec.setMaxDuration(180000)
+            rec.setMaxDuration(600000)
             rec.setOutputFile(file.absolutePath)
             rec.setOnInfoListener { _, what, _ ->
                 if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
@@ -1447,18 +1424,21 @@ class KeyboardService : InputMethodService() {
         sendToGemini(file)
     }
 
+    // The recording is kept until Gemini answers successfully, so a bad network never loses what you said.
+    private var pendingFile: File? = null
+
     private fun sendToGemini(file: File) {
         val key = AppPrefs.apiKey(this)
-        val model = AppPrefs.model(this)
+        val model = AppPrefs.voiceModel(this)
         val prompt = VoicePrompt.build(this)
+        pendingFile = file
+        hideResultBar()
         setStatus("⏳ પ્રોસેસ થાય છે…")
         Thread {
             val result: VoiceResult = try {
                 GeminiClient.transcribe(key, model, file.readBytes(), "audio/aac", prompt)
             } catch (e: Exception) {
                 VoiceResult("", "", "", GeminiClient.networkMessage(e))
-            } finally {
-                file.delete()
             }
             handler.post { onSmartResult(result) }
         }.start()
@@ -1468,8 +1448,17 @@ class KeyboardService : InputMethodService() {
         val err = res.error
         if (err != null) {
             setStatus(err)
+            val f = pendingFile
+            if (f != null && f.exists()) {
+                showResultBar("⚠ " + err + " (રેકોર્ડિંગ સચવાયેલું છે)", listOf(
+                    act("↻ ફરી મોકલો") { sendToGemini(f) },
+                    act("✕") { f.delete(); pendingFile = null; hideResultBar(); setStatus("") }
+                ))
+            }
             return
         }
+        pendingFile?.delete()
+        pendingFile = null
         val raw = scriptOut(res.raw.trim())
         val clean = scriptOut(UserDict.apply(this, res.clean.trim()))
         if (clean.isEmpty()) {
@@ -1512,7 +1501,7 @@ class KeyboardService : InputMethodService() {
         "gu" -> "ગુજરાતી"
         "en" -> "English"
         "hi" -> "हिन्दी"
-        "mixed" -> "મિશ્ર ભાષા"
+        "mixed" -> "ગુજરાતી + English"
         else -> "ઓળખાયું"
     }
 
@@ -1634,7 +1623,7 @@ class KeyboardService : InputMethodService() {
             ).apply { setMargins(dp(4), dp(2), dp(4), dp(2)) }
         }
         panel.addView(TextView(this).apply {
-            text = "બોલો… ગુજરાતી, English, हिन्दी કે મિશ્ર"
+            text = "બોલો… ગુજરાતી, English કે મિશ્ર"
             textSize = 14f
             setTextColor(Color.parseColor("#94A3B8"))
             gravity = Gravity.CENTER
@@ -1682,6 +1671,8 @@ class KeyboardService : InputMethodService() {
         recognizer?.destroy()
         recognizer = null
         releaseRecorder()
+        keepScreenAwake(false)
+        pendingFile?.delete()
         unmuteBeepNow()
         Suggest.save(this)
         super.onDestroy()
