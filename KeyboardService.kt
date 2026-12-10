@@ -14,7 +14,13 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.media.AudioManager
+import android.annotation.SuppressLint
+import android.media.AudioFormat
+import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
@@ -1307,11 +1313,16 @@ class KeyboardService : InputMethodService() {
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
-    // ---------- Smart mic (Gemini): record -> send -> clean text ----------
-    private var smartRecorder: MediaRecorder? = null
-    private var smartFile: File? = null
+    // ---------- Smart mic (Gemini): record -> cut at pauses -> send each piece -> clean text ----------
+    // While you speak, the keyboard listens for pauses. At every pause the piece you just said is sent to Gemini
+    // (in speaking order) and typed, while you keep talking. With "auto insert" off, one single piece is sent at the end.
+    private var audioRec: AudioRecord? = null
+    @Volatile private var capturing = false
+    @Volatile private var captureCancel = false
+    @Volatile private var smartLevel = 0
     private var smartRecording = false
     private var smartStart = 0L
+    private var streamMode = true
     private var waveView: WaveView? = null
     private var timerText: TextView? = null
 
@@ -1322,15 +1333,25 @@ class KeyboardService : InputMethodService() {
 
     private lateinit var resultBar: LinearLayout
 
+    private val chunkQueue = ArrayList<File>()   // pieces waiting for Gemini, in speaking order
+    private var chunkBusy = false                 // a piece is on its way to Gemini
+    private var chunkBlocked = false              // an error happened: wait for the retry button
+    @Volatile private var discardGen = 0          // bumped whenever queued pieces are thrown away
+    private var prevText = ""                     // text typed so far, given to Gemini as context
+    private var piecesThisSession = 0
+
     private val pollTask = object : Runnable {
         override fun run() {
-            val rec = smartRecorder
-            if (!smartRecording || rec == null) return
-            val amp = try { rec.maxAmplitude } catch (e: Exception) { 0 }
-            val lv = Math.sqrt((amp / 16000.0).coerceIn(0.0, 1.0)).toFloat()
+            if (!smartRecording) return
+            val lv = Math.sqrt((smartLevel / 16000.0).coerceIn(0.0, 1.0)).toFloat()
             waveView?.push(lv)
             val sec = ((System.currentTimeMillis() - smartStart) / 1000).toInt()
             timerText?.text = String.format("%d:%02d", sec / 60, sec % 60)
+            // One single piece must stay below Gemini's 20 MB request limit
+            if (!streamMode && sec >= 240) {
+                finishSmartRecording(true)
+                return
+            }
             handler.postDelayed(this, 70)
         }
     }
@@ -1338,7 +1359,7 @@ class KeyboardService : InputMethodService() {
     private fun hasMicPermission() =
         checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission")
     private fun startSmartRecording() {
         if (!hasMicPermission()) {
             setStatus("માઇકની પરવાનગી આપો, પછી ફરી મિક દબાવો")
@@ -1349,141 +1370,255 @@ class KeyboardService : InputMethodService() {
         }
         hideResultBar()
         hideClipBar()
-        pendingFile?.delete()
-        pendingFile = null
-        val file = File(cacheDir, "voice_" + System.currentTimeMillis() + ".aac")
+        if (chunkBlocked) clearChunks()          // leftovers of a failed earlier recording
+        streamMode = AppPrefs.autoInsert(this)
+
+        val rate = 16000
+        val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val rec: AudioRecord? = try {
+            if (minBuf <= 0) null else AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                Math.max(minBuf, rate * 2)
+            )
+        } catch (e: Exception) { null }
+        if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
+            try { rec?.release() } catch (e: Exception) { }
+            setStatus("રેકોર્ડિંગ શરૂ ન થયું")
+            return
+        }
+        val fx = ArrayList<AudioEffect>()
         try {
-            val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
-            rec.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-            rec.setOutputFormat(MediaRecorder.OutputFormat.AAC_ADTS)
-            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            rec.setAudioSamplingRate(16000)
-            rec.setAudioEncodingBitRate(96000)
-            rec.setAudioChannels(1)
-            rec.setMaxDuration(600000)
-            rec.setOutputFile(file.absolutePath)
-            rec.setOnInfoListener { _, what, _ ->
-                if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
-                    finishSmartRecording(true)
+            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId)?.let { it.enabled = true; fx.add(it) }
+            if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(rec.audioSessionId)?.let { it.enabled = true; fx.add(it) }
+        } catch (e: Exception) { }
+        try {
+            rec.startRecording()
+        } catch (e: Exception) { }
+        if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            try { rec.release() } catch (e: Exception) { }
+            for (f in fx) try { f.release() } catch (e: Exception) { }
+            setStatus("રેકોર્ડિંગ શરૂ ન થયું")
+            return
+        }
+        audioRec = rec
+        captureCancel = false
+        capturing = true
+        smartRecording = true
+        smartStart = System.currentTimeMillis()
+        piecesThisSession = 0
+        prevText = try {
+            currentInputConnection?.getTextBeforeCursor(150, 0)?.toString().orEmpty()
+        } catch (e: Exception) { "" }
+        setStatus("")
+        updateMicUi()
+        showVoicePanel()
+        scheduleRefresh()
+        handler.post(pollTask)
+        val gen = discardGen
+        val stream = streamMode
+        Thread { captureLoop(rec, fx, gen, stream) }.start()
+    }
+
+    /** Runs on its own thread: reads the microphone, finds pauses, hands finished pieces over. */
+    private fun captureLoop(rec: AudioRecord, fx: List<AudioEffect>, gen: Int, stream: Boolean) {
+        val frame = ShortArray(320)                    // 20 ms
+        val pcm = java.io.ByteArrayOutputStream()
+        var voiced = 0                                 // loud frames in the current piece
+        var quiet = 0                                  // quiet frames in a row
+        var noise = 300.0                              // learned background noise level
+        var emitted = 0
+        try {
+            while (capturing) {
+                val n = rec.read(frame, 0, frame.size)
+                if (n < 0) break
+                if (n == 0) continue
+                var sum = 0.0
+                var peak = 0
+                for (i in 0 until n) {
+                    val v = frame[i].toInt()
+                    sum += v.toDouble() * v
+                    if (Math.abs(v) > peak) peak = Math.abs(v)
+                    pcm.write(v and 0xFF)
+                    pcm.write((v shr 8) and 0xFF)
+                }
+                smartLevel = peak
+                val rms = Math.sqrt(sum / n)
+                if (rms < noise * 1.6) noise = (noise * 0.97 + rms * 0.03).coerceIn(80.0, 1500.0)
+                val loud = rms > Math.max(500.0, noise * 2.5)
+                if (loud) { voiced++; quiet = 0 } else quiet++
+
+                if (voiced == 0 && pcm.size() > 12800) {
+                    // only silence so far: keep just the last 0.2 s so the start of the next word is not cut
+                    val b = pcm.toByteArray()
+                    pcm.reset()
+                    pcm.write(b, b.size - 6400, 6400)
+                }
+                if (stream && voiced >= 10) {
+                    val ms = pcm.size() / 32
+                    val cut = (quiet >= 35 && ms >= 3000) ||      // 0.7 s pause after 3 s of speech
+                            (quiet >= 60 && ms >= 1200) ||        // 1.2 s pause after short speech
+                            (ms >= 20000 && quiet >= 12) ||       // long speech: cut at the next small gap
+                            ms >= 28000                           // never longer than 28 s
+                    if (cut) {
+                        if (emitPiece(pcm.toByteArray(), gen)) emitted++
+                        pcm.reset()
+                        voiced = 0
+                        quiet = 0
+                    }
                 }
             }
-            rec.prepare()
-            rec.start()
-            smartRecorder = rec
-            smartFile = file
-            smartRecording = true
-            smartStart = System.currentTimeMillis()
-            setStatus("")
-            updateMicUi()
-            showVoicePanel()
-            scheduleRefresh()
-            handler.post(pollTask)
         } catch (e: Exception) {
-            releaseRecorder()
-            file.delete()
-            setStatus("રેકોર્ડિંગ શરૂ ન થયું")
+        } finally {
+            try { rec.stop() } catch (e: Exception) { }
+            try { rec.release() } catch (e: Exception) { }
+            for (f in fx) try { f.release() } catch (e: Exception) { }
         }
+        if (!captureCancel) {
+            if (voiced >= 8 && emitPiece(pcm.toByteArray(), gen)) emitted++
+            handler.post {
+                if (gen == discardGen && !smartRecording && chunkQueue.isEmpty() && !chunkBusy) {
+                    setStatus(if (piecesThisSession == 0) "કંઈ સંભળાયું નહીં, ફરી બોલો" else "")
+                }
+            }
+        }
+    }
+
+    private fun emitPiece(pcmBytes: ByteArray, gen: Int): Boolean {
+        val f = File(cacheDir, "voice_" + System.nanoTime() + ".wav")
+        try {
+            f.writeBytes(wavHeader(pcmBytes.size) + pcmBytes)
+        } catch (e: Exception) {
+            return false
+        }
+        handler.post {
+            if (gen != discardGen) {
+                f.delete()
+            } else {
+                piecesThisSession++
+                chunkQueue.add(f)
+                pumpChunks()
+            }
+        }
+        return true
+    }
+
+    private fun wavHeader(dataLen: Int): ByteArray {
+        val rate = 16000
+        val b = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        b.put("RIFF".toByteArray()); b.putInt(36 + dataLen)
+        b.put("WAVE".toByteArray()); b.put("fmt ".toByteArray()); b.putInt(16)
+        b.putShort(1.toShort()); b.putShort(1.toShort())          // PCM, mono
+        b.putInt(rate); b.putInt(rate * 2)
+        b.putShort(2.toShort()); b.putShort(16.toShort())
+        b.put("data".toByteArray()); b.putInt(dataLen)
+        return b.array()
+    }
+
+    /** Throws away every waiting piece (cancel, or the user gave up on a failed one). */
+    private fun clearChunks() {
+        discardGen++
+        for (f in chunkQueue) f.delete()
+        chunkQueue.clear()
+        chunkBusy = false
+        chunkBlocked = false
     }
 
     private fun releaseRecorder() {
         handler.removeCallbacks(pollTask)
-        try { smartRecorder?.stop() } catch (e: Exception) { }
-        try { smartRecorder?.release() } catch (e: Exception) { }
-        smartRecorder = null
+        captureCancel = true
+        capturing = false
         smartRecording = false
-        smartFile?.delete()
-        smartFile = null
+        clearChunks()
     }
 
     private fun finishSmartRecording(send: Boolean) {
         if (!smartRecording) return
-        val rec = smartRecorder
-        val file = smartFile
         val durationMs = System.currentTimeMillis() - smartStart
-        var ok = true
         handler.removeCallbacks(pollTask)
-        try { rec?.stop() } catch (e: Exception) { ok = false }
-        try { rec?.release() } catch (e: Exception) { }
-        smartRecorder = null
-        smartFile = null
+        capturing = false
         smartRecording = false
+        smartLevel = 0
+        if (!send) {
+            captureCancel = true
+            clearChunks()
+            setStatus("")
+        } else if (durationMs < 700) {
+            captureCancel = true
+            setStatus("બહુ ટૂંકું રેકોર્ડિંગ, ફરી બોલો")
+        } else {
+            setStatus("⏳ પ્રોસેસ થાય છે…")
+        }
         updateMicUi()
         render()
         scheduleRefresh()
-        if (file == null) return
-        if (!send) {
-            file.delete()
-            setStatus("")
-            return
-        }
-        if (!ok || durationMs < 700 || file.length() < 1500) {
-            file.delete()
-            setStatus("બહુ ટૂંકું રેકોર્ડિંગ, ફરી બોલો")
-            return
-        }
-        sendToGemini(file)
     }
 
-    // The recording is kept until Gemini answers successfully, so a bad network never loses what you said.
-    private var pendingFile: File? = null
-
-    private fun sendToGemini(file: File) {
+    /** Sends the oldest waiting piece to Gemini (one at a time, so the text always comes out in order). */
+    private fun pumpChunks() {
+        if (chunkBusy || chunkBlocked || chunkQueue.isEmpty()) return
+        val f = chunkQueue[0]
         val key = AppPrefs.apiKey(this)
         val model = AppPrefs.voiceModel(this)
-        val prompt = VoicePrompt.build(this)
-        pendingFile = file
-        hideResultBar()
-        setStatus("⏳ પ્રોસેસ થાય છે…")
+        val prompt = VoicePrompt.build(this, prevText)
+        val gen = discardGen
+        chunkBusy = true
+        if (!smartRecording) setStatus("⏳ પ્રોસેસ થાય છે…")
         Thread {
             val result: VoiceResult = try {
-                GeminiClient.transcribe(key, model, file.readBytes(), "audio/aac", prompt)
+                GeminiClient.transcribe(key, model, f.readBytes(), "audio/wav", prompt)
             } catch (e: Exception) {
                 VoiceResult("", "", "", GeminiClient.networkMessage(e))
             }
-            handler.post { onSmartResult(result) }
+            handler.post { onChunkResult(f, result, gen) }
         }.start()
     }
 
-    private fun onSmartResult(res: VoiceResult) {
+    private fun onChunkResult(f: File, res: VoiceResult, gen: Int) {
+        if (gen != discardGen) {          // cancelled while it was on its way
+            f.delete()
+            return
+        }
+        chunkBusy = false
         val err = res.error
         if (err != null) {
+            chunkBlocked = true            // keep this piece (and the ones after it) until you tap retry
             setStatus(err)
-            val f = pendingFile
-            if (f != null && f.exists()) {
-                showResultBar("⚠ " + err + " (રેકોર્ડિંગ સચવાયેલું છે)", listOf(
-                    act("↻ ફરી મોકલો") { sendToGemini(f) },
-                    act("✕") { f.delete(); pendingFile = null; hideResultBar(); setStatus("") }
-                ))
-            }
+            showResultBar("⚠ " + err + " (રેકોર્ડિંગ સચવાયેલું છે)", listOf(
+                act("↻ ફરી મોકલો") { chunkBlocked = false; hideResultBar(); setStatus(""); pumpChunks() },
+                act("✕") { clearChunks(); hideResultBar(); setStatus("") }
+            ))
             return
         }
-        pendingFile?.delete()
-        pendingFile = null
+        chunkQueue.remove(f)
+        f.delete()
         val raw = scriptOut(res.raw.trim())
         val clean = scriptOut(UserDict.apply(this, res.clean.trim()))
-        if (clean.isEmpty()) {
-            setStatus("કંઈ સંભળાયું નહીં, ફરી બોલો")
-            return
-        }
-        setStatus("")
-        lastRaw = raw
-        lastClean = clean
-        lastUncertain = res.uncertain
-        autoSwitchLanguage(res.language, clean)
-        val lang = res.language
-        if (AppPrefs.autoInsert(this)) {
-            insertVoice(clean)
-            showInsertedBar(lang, false)
-        } else {
-            showResultBar(
-                if (res.uncertain.isEmpty()) clean else clean + "\n⚠ ચકાસો: " + res.uncertain,
-                listOf(
-                    act("✓ લખો") { insertVoice(lastClean); showInsertedBar(lang, false) },
-                    act("મૂળ") { insertVoice(lastRaw); showInsertedBar(lang, true) },
-                    act("✕") { hideResultBar() }
+        if (clean.isNotEmpty()) {
+            lastRaw = raw
+            lastClean = clean
+            lastUncertain = res.uncertain
+            prevText = (prevText + " " + clean).takeLast(200)
+            autoSwitchLanguage(res.language, clean)
+            val lang = res.language
+            if (AppPrefs.autoInsert(this)) {
+                insertVoice(clean)
+                showInsertedBar(lang, false)
+            } else {
+                showResultBar(
+                    if (res.uncertain.isEmpty()) clean else clean + "\n⚠ ચકાસો: " + res.uncertain,
+                    listOf(
+                        act("✓ લખો") { insertVoice(lastClean); showInsertedBar(lang, false) },
+                        act("મૂળ") { insertVoice(lastRaw); showInsertedBar(lang, true) },
+                        act("✕") { hideResultBar() }
+                    )
                 )
-            )
+            }
         }
+        if (chunkQueue.isEmpty() && !smartRecording) {
+            setStatus(if (clean.isEmpty() && piecesThisSession <= 1) "કંઈ સંભળાયું નહીં, ફરી બોલો" else "")
+        }
+        pumpChunks()
     }
 
     // If you speak Gujarati on the English keyboard (or the opposite), switch the keyboard to match.
@@ -1672,7 +1807,6 @@ class KeyboardService : InputMethodService() {
         recognizer = null
         releaseRecorder()
         keepScreenAwake(false)
-        pendingFile?.delete()
         unmuteBeepNow()
         Suggest.save(this)
         super.onDestroy()

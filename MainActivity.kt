@@ -179,7 +179,7 @@ class MainActivity : Activity() {
         layout.addView(modelBox)
 
         val autoBox = CheckBox(this).apply {
-            text = "બોલ્યા પછી આપોઆપ લખી દો (બંધ હોય તો પહેલા પ્રિવ્યૂ બતાવશે)"
+            text = "આપોઆપ લખી દો: બોલતાં બોલતાં દરેક વિરામે ટુકડે ટુકડે લખાતું જાય (બંધ હોય તો અંતે એકસાથે પ્રિવ્યૂ)"
             isChecked = AppPrefs.autoInsert(this@MainActivity)
         }
         val enBox = CheckBox(this).apply {
@@ -591,7 +591,7 @@ object LocalCleaner {
 //  Prompt for Gemini (built from your index.html rules + mixed language + dictionary)
 // =====================================================================
 object VoicePrompt {
-    fun build(ctx: Context): String {
+    fun build(ctx: Context, previous: String = ""): String {
         val enStyle = if (AppPrefs.englishLatin(ctx)) {
             "English words and phrases spoken inside a Gujarati sentence must be written in English letters " +
                     "(example: 'આજે meeting છે', 'મને WhatsApp કરજે')."
@@ -647,6 +647,12 @@ object VoicePrompt {
                     "use the same words but write them in English letters.\n\n"
         } else ""
 
+        val prevPart = if (previous.isBlank()) "" else
+            "\n\nTEXT ALREADY TYPED BEFORE THIS AUDIO (context only, never repeat or rewrite it): \"" +
+                    previous.trim().takeLast(200).replace("\"", "'") + "\"\n" +
+                    "This audio may continue that text, even in the middle of a sentence. Keep the same script and style. " +
+                    "If that text does not end with . ? ! । do not start with a capital letter or a full stop."
+
         val dict = UserDict.load(ctx).trim().take(1500)
         val dictPart = if (dict.isEmpty()) "" else
             "\n\nPERSONAL VOCABULARY (always use exactly these spellings; 'a = b' means write b whenever you hear something like a; " +
@@ -683,7 +689,7 @@ object VoicePrompt {
                 "Transcribe EVERY word, never skip, merge or shorten. Use sentence context, grammar and the personal vocabulary " +
                 "to choose between similar sounding words (ન/ણ, સ/શ/ષ, ત/ટ, દ/ડ, લ/ળ). " +
                 "If a stretch is unclear, keep your best guess and list it in uncertain instead of dropping it." +
-                dictPart
+                dictPart + prevPart
     }
 }
 
