@@ -29,6 +29,13 @@ jobs:
           cp AndroidManifest.xml app/src/main/AndroidManifest.xml
           cp method.xml app/src/main/res/xml/method.xml
 
+          # App icon: white "ગુજ" + mic on orange
+          mkdir -p app/src/main/res/drawable app/src/main/res/drawable-anydpi-v26 app/src/main/res/values
+          cp ic_launcher_fg.xml app/src/main/res/drawable/ic_launcher_fg.xml
+          echo '<resources><color name="ic_bg">#F97316</color></resources>' > app/src/main/res/values/ic_colors.xml
+          echo '<layer-list xmlns:android="http://schemas.android.com/apk/res/android"><item><shape><solid android:color="@color/ic_bg"/></shape></item><item android:drawable="@drawable/ic_launcher_fg"/></layer-list>' > app/src/main/res/drawable/ic_launcher.xml
+          echo '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@color/ic_bg"/><foreground android:drawable="@drawable/ic_launcher_fg"/></adaptive-icon>' > app/src/main/res/drawable-anydpi-v26/ic_launcher.xml
+
           cat > settings.gradle.kts << 'EOF'
           pluginManagement {
               repositories {
