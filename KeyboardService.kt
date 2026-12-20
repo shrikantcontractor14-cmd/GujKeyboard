@@ -36,6 +36,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.HorizontalScrollView
@@ -565,6 +566,99 @@ class KeyboardService : InputMethodService() {
         addRow(rows[3], trailing = deleteKey(1.3f))
     }
 
+    // ---------- Space bar: long-press = trackpad (move the cursor by sliding) ----------
+    private var trackpadOn = false
+
+    private fun sendDpad(code: Int) {
+        val ic = currentInputConnection ?: return
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+    }
+
+    private fun setKeysHidden(hidden: Boolean, except: View) {
+        for (i in 0 until keysArea.childCount) {
+            val row = keysArea.getChildAt(i) as? LinearLayout ?: continue
+            for (j in 0 until row.childCount) {
+                val k = row.getChildAt(j)
+                if (k !== except) k.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+            }
+        }
+        keysArea.background = if (hidden) bg(Color.parseColor("#CBD5E1"), 12) else null
+    }
+
+    private fun spaceKey(label: String, weight: Float): TextView {
+        val key = makeKey(label, weight, textSp = 14f) {}
+        key.setOnClickListener(null)
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        val stepX = dp(11).toFloat()      // sideways distance for one letter
+        val stepY = dp(26).toFloat()      // up/down distance for one line
+        var downX = 0f; var downY = 0f
+        var lastX = 0f; var lastY = 0f
+        var accX = 0f; var accY = 0f
+        var cancelled = false
+
+        val startTrackpad = Runnable {
+            trackpadOn = true
+            stopMicForEditing()
+            finishGuComposing()
+            buzz()
+            setKeysHidden(true, key)
+            key.text = "◀  કર્સર ખસેડો  ▶"
+            key.background = bg(Color.parseColor("#94A3B8"), 8)
+            key.setTextColor(Color.WHITE)
+        }
+        fun endTrackpad() {
+            if (trackpadOn) {
+                trackpadOn = false
+                setKeysHidden(false, key)
+                key.text = label
+                key.background = bg(Color.WHITE)
+                key.setTextColor(Color.parseColor("#111827"))
+            }
+        }
+
+        key.setOnTouchListener { v, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY; lastX = e.rawX; lastY = e.rawY
+                    accX = 0f; accY = 0f; cancelled = false
+                    v.alpha = 0.55f
+                    buzz()
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    handler.postDelayed(startTrackpad, 350)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (trackpadOn) {
+                        accX += e.rawX - lastX
+                        accY += e.rawY - lastY
+                        while (accX >= stepX) { sendDpad(KeyEvent.KEYCODE_DPAD_RIGHT); accX -= stepX }
+                        while (accX <= -stepX) { sendDpad(KeyEvent.KEYCODE_DPAD_LEFT); accX += stepX }
+                        while (accY >= stepY) { sendDpad(KeyEvent.KEYCODE_DPAD_DOWN); accY -= stepY }
+                        while (accY <= -stepY) { sendDpad(KeyEvent.KEYCODE_DPAD_UP); accY += stepY }
+                    } else if (!cancelled &&
+                        (Math.abs(e.rawX - downX) > slop || Math.abs(e.rawY - downY) > slop)) {
+                        cancelled = true                    // finger moved before long-press: not a tap
+                        handler.removeCallbacks(startTrackpad)
+                    }
+                    lastX = e.rawX; lastY = e.rawY
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.alpha = 1f
+                    handler.removeCallbacks(startTrackpad)
+                    if (trackpadOn) endTrackpad()
+                    else if (!cancelled) commit(" ")        // normal short tap = space
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.alpha = 1f
+                    handler.removeCallbacks(startTrackpad)
+                    endTrackpad()
+                }
+            }
+            true
+        }
+        return key
+    }
+
     private fun render() {
         builtKeyH = keyH()
         keysArea.removeAllViews()
@@ -620,7 +714,7 @@ class KeyboardService : InputMethodService() {
 
         bottom.addView(fnKey("🌐", 1f) { toggleLanguage() })
         bottom.addView(fnKey("😊", 1f) { emojiReturn = page; page = Page.EMOJI; render() })
-        bottom.addView(makeKey(spaceLabel(), 3f, textSp = 14f) { commit(" ") })
+        bottom.addView(spaceKey(spaceLabel(), 3f))
 
         if (page == Page.EN || page == Page.SYM) bottom.addView(fnKey(".", 1f) { commit(".") })
         bottom.addView(fnKey("?", 1f) { commit("?") })
