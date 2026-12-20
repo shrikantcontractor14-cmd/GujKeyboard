@@ -39,6 +39,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -860,6 +861,8 @@ class KeyboardService : InputMethodService() {
         if (!searchMode && guBuf.isNotEmpty() && candidatesStart < 0 && System.currentTimeMillis() - lastGuEdit > 400) {
             guBuf.setLength(0)
         }
+        handler.removeCallbacks(learnTask)
+        if (learnOrig.isNotEmpty()) handler.postDelayed(learnTask, 2500)
         scheduleRefresh()
     }
 
@@ -1799,8 +1802,75 @@ class KeyboardService : InputMethodService() {
         val t = "$text "
         ic.commitText(t, 1)
         lastInserted = t
+        learnOrig = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        learnUnc = uncertainWords().map { stripWord(it) }.toSet()
         if (!isPasswordField()) Suggest.learnText(this, text)
         scheduleRefresh()
+    }
+
+    // ---------- Doubtful words: tap to select, then type or say the right word ----------
+    private fun uncertainWords(): List<String> =
+        lastUncertain.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+    private fun selectWordForFix(word: String) {
+        val ic = currentInputConnection ?: return
+        val len = lastInserted.length
+        val before = if (len > 0) ic.getTextBeforeCursor(len, 0)?.toString() else null
+        if (before == null || before != lastInserted) {
+            setStatus("હવે બદલી શકાય નહીં")
+            hideResultBar()
+            return
+        }
+        var idx = before.indexOf(word)
+        if (idx < 0) idx = before.indexOf(word, ignoreCase = true)
+        if (idx < 0) { flash("શબ્દ મળ્યો નહીં, જાતે સુધારો"); return }
+        val ex = ic.getExtractedText(ExtractedTextRequest(), 0)
+        if (ex == null || ex.text == null) {
+            flash("આ ફીલ્ડમાં શબ્દ પસંદ ન થયો, જાતે સુધારો")
+            return
+        }
+        val cursorAbs = ex.startOffset + ex.selectionEnd
+        val start = cursorAbs - len + idx
+        ic.setSelection(start, start + word.length)
+        flash("શબ્દ પસંદ થયો: સાચો શબ્દ લખો અથવા બોલો")
+    }
+
+    // ---------- Learn from the user's corrections of dictated text ----------
+    private var learnOrig: List<String> = emptyList()    // words of the last dictated piece, as inserted
+    private var learnUnc: Set<String> = emptySet()       // words Gemini was unsure about in that piece
+    private val learnTask = Runnable { learnFromEdit() }
+
+    private fun stripWord(w: String): String =
+        w.trim { !it.isLetterOrDigit() && Character.getType(it) != Character.NON_SPACING_MARK.toInt() &&
+                Character.getType(it) != Character.COMBINING_SPACING_MARK.toInt() }
+
+    private fun learnFromEdit() {
+        val orig = learnOrig
+        if (orig.size < 3 || searchMode || isPasswordField()) return
+        val ic = currentInputConnection ?: return
+        val win = (ic.getTextBeforeCursor(600, 0)?.toString() ?: "") + (ic.getTextAfterCursor(600, 0)?.toString() ?: "")
+        val words = win.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val n = orig.size
+        if (words.size < n) return
+        var bestI = -1
+        var bestMis = Int.MAX_VALUE
+        var ties = 0
+        for (i in 0..words.size - n) {
+            var mis = 0
+            for (k in 0 until n) if (words[i + k] != orig[k]) mis++
+            if (mis < bestMis) { bestMis = mis; bestI = i; ties = 1 } else if (mis == bestMis) ties++
+        }
+        if (bestMis == 0 || bestMis > 2 || ties != 1) return    // not edited, too different, or not sure where it is
+        val learnedPairs = ArrayList<String>()
+        for (k in 0 until n) {
+            val a = stripWord(orig[k])
+            val b = stripWord(words[bestI + k])
+            if (a == b || a.length < 2 || b.length < 2) continue
+            val trusted = learnUnc.any { it.equals(a, ignoreCase = true) }
+            if (UserDict.learn(this, a, b, trusted)) learnedPairs.add("$a → $b")
+        }
+        learnOrig = emptyList()
+        if (learnedPairs.isNotEmpty()) flash("શીખ્યું: " + learnedPairs.joinToString(", "))
     }
 
     // Replace the text we inserted last (only if the cursor is still right after it)
@@ -1827,14 +1897,21 @@ class KeyboardService : InputMethodService() {
     private fun act(label: String, f: () -> Unit): Pair<String, () -> Unit> = Pair(label, f)
 
     private fun showInsertedBar(language: String, isRaw: Boolean) {
+        val unc = uncertainWords()
         val msg = if (isRaw) {
             "મૂળ લખાણ મૂક્યું"
-        } else if (lastUncertain.isEmpty()) {
+        } else if (unc.isEmpty()) {
             "✓ " + langLabel(language)
         } else {
-            "✓ " + langLabel(language) + "\n⚠ ચકાસો: " + lastUncertain
+            "✓ " + langLabel(language) + "\nટેપ કરી સુધારો"
         }
         val actions = ArrayList<Pair<String, () -> Unit>>()
+        if (!isRaw) {
+            for (w in unc.take(2)) {
+                val shown = if (w.length > 9) w.take(8) + "…" else w
+                actions.add(act("⚠ " + shown) { selectWordForFix(w) })
+            }
+        }
         if (isRaw) {
             actions.add(act("✨ સાફ") { if (replaceLast(lastClean)) showInsertedBar(language, false) })
         } else {
@@ -1864,7 +1941,7 @@ class KeyboardService : InputMethodService() {
                 text = label
                 textSize = 13f
                 setTextColor(Color.WHITE)
-                background = bg(Color.parseColor("#2563EB"), 16)
+                background = bg(Color.parseColor(if (label.startsWith("⚠")) "#EA580C" else "#2563EB"), 16)
                 setPadding(dp(12), dp(6), dp(12), dp(6))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,

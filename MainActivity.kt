@@ -411,14 +411,14 @@ object AppPrefs {
 
     // Accuracy mode: a bigger model for fast / mixed-language speech (a bit slower, uses more quota)
     const val ACCURACY_MODEL = "gemini-3.5-flash"
-    fun accuracyMode(ctx: Context) = sp(ctx).getBoolean("accuracy_mode", false)
+    fun accuracyMode(ctx: Context) = sp(ctx).getBoolean("accuracy_on", true)
     fun accuracyModel(ctx: Context): String {
         val m = sp(ctx).getString("accuracy_model", null)?.trim()
         return if (m.isNullOrEmpty()) ACCURACY_MODEL else m
     }
     fun voiceModel(ctx: Context): String = if (accuracyMode(ctx)) accuracyModel(ctx) else model(ctx)
     fun setAccuracy(ctx: Context, on: Boolean, model: String) {
-        sp(ctx).edit().putBoolean("accuracy_mode", on).putString("accuracy_model", model.trim()).apply()
+        sp(ctx).edit().putBoolean("accuracy_on", on).putString("accuracy_model", model.trim()).apply()
     }
 
     fun autoInsert(ctx: Context) = sp(ctx).getBoolean("auto_insert", true)
@@ -534,6 +534,43 @@ object UserDict {
             result = rx.replace(result, Regex.escapeReplacement(right))
         }
         return result
+    }
+
+    /**
+     * Learn "wrong = right" from a correction the user made.
+     * A word Gemini itself flagged as uncertain (trusted) is learned at once;
+     * any other correction is learned the second time the same fix is seen
+     * (so a one-off grammar edit never changes every future sentence).
+     * Returns true when a new line was added to the dictionary.
+     */
+    fun learn(ctx: Context, wrong: String, right: String, trusted: Boolean): Boolean {
+        if (wrong.isBlank() || right.isBlank() || wrong.equals(right, ignoreCase = true)) return false
+        if (wrong.contains('=') || right.contains('=') || wrong.contains('\n') || right.contains('\n')) return false
+        // already in the dictionary?
+        for ((w, _) in parse(ctx)) if (w.equals(wrong, ignoreCase = true)) return false
+
+        if (!trusted) {
+            val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val pending = (sp.getString("pending", "") ?: "").lines().filter { it.isNotBlank() }.toMutableList()
+            val entry = wrong + "\u0001" + right
+            if (!pending.contains(entry)) {
+                pending.add(entry)
+                sp.edit().putString("pending", pending.takeLast(60).joinToString("\n")).apply()
+                return false            // first time: only remember that it happened
+            }
+            pending.remove(entry)
+            sp.edit().putString("pending", pending.joinToString("\n")).apply()
+        }
+
+        // newest first (the prompt only sends the top of the dictionary), keep it within a sane size
+        val lines = (listOf("$wrong = $right") + load(ctx).lines().filter { it.isNotBlank() })
+        val out = StringBuilder()
+        for (l in lines) {
+            if (out.length + l.length > 6000) break
+            out.append(l).append('\n')
+        }
+        save(ctx, out.toString().trimEnd())
+        return true
     }
 
     /** Preferred words, used as hints for the speech recogniser. */
@@ -653,7 +690,7 @@ object VoicePrompt {
                     "This audio may continue that text, even in the middle of a sentence. Keep the same script and style. " +
                     "If that text does not end with . ? ! । do not start with a capital letter or a full stop."
 
-        val dict = UserDict.load(ctx).trim().take(1500)
+        val dict = UserDict.load(ctx).trim().take(3000)
         val dictPart = if (dict.isEmpty()) "" else
             "\n\nPERSONAL VOCABULARY (always use exactly these spellings; 'a = b' means write b whenever you hear something like a; " +
                     "a single word means that word is often used):\n" + dict
